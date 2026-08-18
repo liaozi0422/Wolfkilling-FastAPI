@@ -102,6 +102,15 @@ def _action_panel(player) -> tuple[bool, Optional[str], dict]:
             "selected": game.mech_learn_target,
         }
 
+    # 12人镜影迷踪:机械狼确认带刀状态(次夜起,纯展示,15s 自动推进)
+    if phase == Phase.MECH_KNIFE_CHECK and role == "机械狼" and p.alive and is_mirror_board():
+        from app.core.rules import ordinary_wolves_alive
+        can_knife = not ordinary_wolves_alive() and game.mech_learned_role == "狼人"
+        return True, "mech_knife_check", {
+            "can_knife": can_knife,
+            "learned_role": game.mech_learned_role,
+        }
+
     # 12人镜影迷踪:机械狼使用已学技能(第二夜起)
     if phase == Phase.MECH_TURN and role == "机械狼" and p.alive and is_mirror_board():
         from app.core.rules import ordinary_wolves_alive

@@ -82,6 +82,58 @@ function updateCheckWinButtons(s) {
   wolf.style.opacity = enabled ? '1' : '0.4';
 }
 
+// 12人镜影迷踪专属信息(2026-08-18):法官需要这些信息执法
+function updateMirrorInfo(s) {
+  const block = $('#mirror-info');
+  if (!block) return;
+  if (!s || !s.is_mirror_board) {
+    block.classList.add('hidden');
+    return;
+  }
+  block.classList.remove('hidden');
+  // 机械狼已学身份
+  const learned = s.mech_learned_role;
+  $('#mech-learned-role').textContent = learned || '尚未学习(首夜)';
+  // 机械狼技能状态
+  const learnedEl = $('#mech-learned-role');
+  if (learned === '狼人') {
+    // 检查普通狼人是否存活(从 alive-players 信息推断:计算当前存活人数)
+    const aliveCount = (s.players || []).filter(p => p.alive).length;
+    // 更准确的方式:从 players 列表中找出角色为"狼人"的存活玩家
+    // 但法官看不到角色,只能从 mech_skill_target 推断
+    // 简单做法:看 game 状态中普通狼人是否还活着 — 这里用 mech_skill_target 是否存在来辅助判断
+    const skillStatus = s.mech_skill_used
+      ? '<span style="color:#d24b55">已使用(破盾刀)</span>'
+      : '<span style="color:#62c995">可用</span>';
+    $('#mech-skill-status').innerHTML = `破盾刀 ${skillStatus}`;
+  } else if (learned === '女巫') {
+    const skillStatus = s.mech_skill_used
+      ? '<span style="color:#d24b55">已使用(毒药)</span>'
+      : '<span style="color:#62c995">可用</span>';
+    $('#mech-skill-status').innerHTML = `毒药 ${skillStatus}`;
+  } else if (learned === '守卫') {
+    $('#mech-skill-status').innerHTML = '<span style="color:#62c995">每夜可用(守护)</span>';
+  } else if (learned === '魔镜少女') {
+    const status = s.mech_skill_used
+      ? '<span style="color:#d24b55">已使用</span>'
+      : '<span style="color:#62c995">每夜可用(查验)</span>';
+    $('#mech-skill-status').innerHTML = `查验 ${status}`;
+  } else {
+    $('#mech-skill-status').textContent = '-';
+  }
+  // 机械狼本夜技能目标
+  $('#mech-skill-target').textContent = s.mech_skill_target
+    ? `${s.mech_skill_target}号${nameOf(s.mech_skill_target) ? '·' + nameOf(s.mech_skill_target) : ''}`
+    : '本夜未使用';
+  // 魔镜少女查验结果
+  if (s.mirror_target) {
+    const tgt = `${s.mirror_target}号${nameOf(s.mirror_target) ? '·' + nameOf(s.mirror_target) : ''}`;
+    $('#mirror-check-result').innerHTML = `${tgt} → <b style="color:#d6aa5b">${s.mirror_result || '?'}</b>`;
+  } else {
+    $('#mirror-check-result').textContent = '本夜未查验';
+  }
+}
+
 async function pollState() {
   if (!adminKey) return;
   try {
@@ -198,6 +250,7 @@ function applyState(s) {
     nextBtn.title = inDay ? '白天阶段请用工具控制(淘汰/投票/胜负/进入下一夜)' : '';
   }
   updateCheckWinButtons(s);
+  updateMirrorInfo(s);
 
   // 语音播报(2026-08-17 改):既支持 phase 切换也支持同 phase 内 speech 字段值变化
   // - phase 切换:覆盖"狼人请闭眼""女巫请睁眼"等 SPEECH 字典播报

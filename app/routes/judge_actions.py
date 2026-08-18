@@ -95,13 +95,7 @@ async def judge_next(
         elif cur == Phase.MECH_TURN:
             nxt = Phase.MIRROR_TURN if is_mirror_board() else Phase.HUNTER_CHECK
         elif cur == Phase.MIRROR_TURN:
-            if is_mirror_board():
-                # 12人镜影迷踪:MIRROR_TURN 是最后一个夜间阶段,显示查验结果后结算
-                from app.core.rules import settle_night
-                settle_night()
-                nxt = Phase.DAY_BREAK
-            else:
-                nxt = Phase.HUNTER_CHECK
+            nxt = Phase.HUNTER_CHECK
         elif cur == Phase.SEER_TURN:
             nxt = Phase.HUNTER_CHECK
         elif cur == Phase.HUNTER_CHECK:

@@ -81,9 +81,11 @@ BOARD_META: dict[str, BoardMeta] = {
         display_name="12人镜影迷踪",
         role_pool=MIRROR_12,
         description="机械狼首夜学习身份,获得对应技能;魔镜少女每夜查验一名玩家",
-        # 2026-08-17 改:HUNTER_CHECK 提前到夜间流水线最前
-        first_night_phases=["HUNTER_CHECK", "MECH_LEARN", "GUARD_TURN", "WOLF_TURN", "WITCH_TURN", "MECH_TURN", "MIRROR_TURN"],
-        night_phases=["HUNTER_CHECK", "GUARD_TURN", "WOLF_TURN", "WITCH_TURN", "MECH_TURN", "MIRROR_TURN"],
+        # 2026-08-18 改:夜间全自动推进,无法官手动步骤
+        # 首夜:机械狼学技能(30s)→守卫→狼人→女巫→机械狼用技能(30s)→魔镜少女→猎人确认(15s)
+        first_night_phases=["MECH_LEARN", "GUARD_TURN", "WOLF_TURN", "WITCH_TURN", "MECH_TURN", "MIRROR_TURN", "HUNTER_CHECK"],
+        # 次夜:机械狼确认带刀状态(15s)→守卫→狼人→女巫→机械狼用技能→魔镜少女→猎人确认
+        night_phases=["MECH_KNIFE_CHECK", "GUARD_TURN", "WOLF_TURN", "WITCH_TURN", "MECH_TURN", "MIRROR_TURN", "HUNTER_CHECK"],
         features=["机械狼学习", "机械狼破盾刀/毒药/守护/查验", "魔镜少女查验"],
     ),
     "12人狼王摄梦": BoardMeta(

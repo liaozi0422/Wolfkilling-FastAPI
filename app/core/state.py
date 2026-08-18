@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
-from app.boards.configs import BOARDS
+from app.boards.configs import BOARDS, is_mirror_board
 from app.core.types import Phase, ROLE_EMOJI
 
 
@@ -327,6 +327,20 @@ def build_judge_payload() -> dict:
         "join_url": "",
         "endgame": None,
         "pending_hunter": game.pending_hunter,  # 2026-08-17: 法官端在"淘汰玩家"页面用
+        # 12人镜影迷踪专属信息(2026-08-18):法官需要知道机械狼的学习状态才能执法
+        # - mech_learned_role: 机械狼学到的角色(决定其技能)
+        # - mech_skill_used: 破盾刀/毒药是否已使用
+        # - mech_skill_target: 机械狼本夜技能目标
+        # - mirror_target / mirror_result: 魔镜少女本夜查验目标和结果
+        # 法官需要这些信息是因为:
+        # 1. 破盾刀无视守卫:法官需要知道机械狼是否对某人使用了破盾刀
+        # 2. 狼人全部离场后机械狼才能用破盾刀:法官需要知道普通狼人状态
+        "is_mirror_board": is_mirror_board(),
+        "mech_learned_role": game.mech_learned_role,
+        "mech_skill_used": game.mech_skill_used,
+        "mech_skill_target": game.mech_skill_target,
+        "mirror_target": game.mirror_target,
+        "mirror_result": game.mirror_result,
         "players": [
             # 法官也是玩家:不暴露任何身份信息
             {"seat": s, "name": p.name, "alive": p.alive, "is_bot": p.is_bot}

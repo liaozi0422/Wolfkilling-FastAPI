@@ -188,6 +188,15 @@ function render(s) {
     html += `<h2>🔫 确认开枪状态</h2>
       <p class="muted">你确认当前可以开枪(本夜被狼刀/白天被投出后,法官可在"淘汰玩家"页面用你发动技能带走一人)</p>
       <button id="hunter-check-confirm-btn">确认</button>`;
+  } else if (s.action === 'mech_knife_check') {
+    // 12人镜影迷踪:机械狼确认带刀状态(次夜起,15s 倒计时,纯展示)
+    const canKnife = d.can_knife;
+    const learned = d.learned_role;
+    html += `<h2>🫡 机械狼请睁眼</h2>
+      <p>已学习身份：<b>${learned}</b></p>
+      <h1 style="font-size:clamp(38px,10vw,64px);color:${canKnife ? '#62c995' : '#d24b55'}">${canKnife ? '✅ 可以开刀' : '❌ 不可开刀'}</h1>
+      <p class="muted">${canKnife ? '普通狼人已全部离场,本夜机械狼可使用破盾刀' : '普通狼人还有存活,机械狼破盾刀暂不可用'}</p>
+      <p class="muted">无需操作,等待 15s 自动进入下一阶段</p>`;
   } else if (s.action === 'mech_learn') {
     // 12人镜影迷踪:机械狼首夜学习身份
     html += `<h2>🫡 机械狼请睁眼</h2>

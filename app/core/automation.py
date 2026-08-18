@@ -47,6 +47,7 @@ DEFAULT_PHASE_TIMEOUTS: dict[Phase, int] = {
     Phase.MIXED_TURN: 25,
     # 12人镜影迷踪
     Phase.MECH_LEARN: 30,
+    Phase.MECH_KNIFE_CHECK: 15,
     Phase.MECH_TURN: 30,
     Phase.MIRROR_TURN: 30,
     # 12人狼王摄梦
@@ -126,6 +127,10 @@ def _is_action_completed(phase: Phase) -> bool:
 
     # MECH_TURN:系统自动确认,无玩家操作,直接 ready
     if phase == Phase.MECH_TURN:
+        return True
+
+    # MECH_KNIFE_CHECK:纯展示阶段(15s 倒计时),无需玩家操作,直接 ready
+    if phase == Phase.MECH_KNIFE_CHECK:
         return True
 
     if phase == Phase.MIRROR_TURN:
@@ -257,6 +262,11 @@ def _on_phase_timeout(phase: Phase) -> None:
     if phase == Phase.MECH_LEARN:
         # 机械狼超时 → 视为不发动(mech_learn_target 默认 None)
         log.info("[automation] 机械狼超时,视为不学习")
+        return
+
+    if phase == Phase.MECH_KNIFE_CHECK:
+        # MECH_KNIFE_CHECK 纯展示阶段,超时直接推进
+        log.info("[automation] MECH_KNIFE_CHECK 超时,推进")
         return
 
     # 2026-08-17 改:HUNTER_CHECK 阶段从夜晚末挪到开头(SEER_TURN 之前)作为"猎人确认开枪状态"仪式。
@@ -445,11 +455,7 @@ class NightAutomation:
     def _next_phase(self, cur: Phase) -> Optional[Phase]:
         """返回下一阶段;夜晚最后一个阶段时返回 None(由调用方触发 settle_night)。
 
-        12人镜影迷踪:MIRROR_TURN 由法官手动控制(显示查验结果 → settle_night),
-        automation 到达 MIRROR_TURN 时返回 None 让 _run 退出,不自动 settle。"""
-        from app.core.state import is_mirror_board as _is_mirror
-        if cur == Phase.MIRROR_TURN and _is_mirror():
-            return None  # 法官手动控制 MIRROR_TURN → DAY_BREAK
+        2026-08-18 改:镜影迷踪夜间全自动推进,MIRROR_TURN 不再由法官手动控制。"""
         order = night_phase_order()
         if not order:
             return None
@@ -470,6 +476,7 @@ class NightAutomation:
 _NIGHT_PHASES: set[Phase] = {
     Phase.MIXED_TURN,
     Phase.MECH_LEARN,
+    Phase.MECH_KNIFE_CHECK,
     Phase.GUARD_TURN,
     Phase.WOLF_TURN,
     Phase.MECH_TURN,

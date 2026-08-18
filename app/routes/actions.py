@@ -168,6 +168,11 @@ async def player_action(
                 game.hunter_confirmed = True
 
         # ---- 12人镜影迷踪 ----
+        elif phase == Phase.MECH_KNIFE_CHECK and role == "机械狼" and p.alive and is_mirror_board():
+            # MECH_KNIFE_CHECK 是纯展示阶段(15s 倒计时),玩家无需操作
+            # automation 会在 _is_action_completed 直接返 True → 推下一阶段
+            pass
+
         elif phase == Phase.MECH_LEARN and role == "机械狼" and p.alive:
             if game.mech_learned_role is not None:
                 raise HTTPException(409, "本局已经完成身份学习")
@@ -265,7 +270,7 @@ async def player_action(
     #   ✅ 单人决定:混血儿 / 女巫(1 个女巫决定用药,不会被打断)
     #   ❌ 群投票:狼(等所有狼投完)/ 守卫(单独但有"不守"分支)/ 预言家(看结果要 5s)/ 魔镜/ 摄梦人
     #   → 这些 phase 仍然由 automation 在所有玩家都操作完成 / 超时后推进
-    _auto_advance = phase in {Phase.MIXED_TURN, Phase.WITCH_TURN}
+    _auto_advance = phase in {Phase.MIXED_TURN, Phase.WITCH_TURN, Phase.MECH_KNIFE_CHECK}
     if _auto_advance:
         from app.core.automation import night_phase_order, DEFAULT_PHASE_TIMEOUTS
         order = night_phase_order()

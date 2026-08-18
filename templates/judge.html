@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>狼人杀 · 法官端</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/endgame.css">
+</head>
+<body class="judge">
+  <main id="app">
+    <header class="judge-header">
+      <div class="brand">WOLFKILLING · JUDGE</div>
+      <div class="header-right">
+        <span id="ws-status" class="ws-status disconnected">●</span>
+        <span id="countdown" class="countdown hidden"></span>
+        <span id="day"></span>
+        <span id="phase"></span>
+        <button id="repeatBtn" class="secondary" type="button" title="重播当前阶段语音">🔊 重播</button>
+        <label class="voice" title="语速(0.6 慢 - 1.4 快)">语速 <input id="rate" type="range" min="0.6" max="1.4" value="0.9" step="0.1" style="width:80px;vertical-align:middle"></label>
+        <label class="voice" title="音量(0 静音 - 1 最大)">音量 <input id="volume" type="range" min="0" max="1" value="1" step="0.1" style="width:80px;vertical-align:middle"></label>
+      </div>
+    </header>
+
+    <section id="lobby" class="card">
+      <h1>身份录入</h1>
+      <p class="muted">当前板子: <select id="board"></select> <button id="boardBtn" class="secondary">切换</button></p>
+      <p>已就绪 <b id="ready-count">0</b> / <b id="required">12</b></p>
+      <div class="actions-row">
+        <button id="startBtn" class="primary">开始游戏</button>
+        <button id="fillBotsBtn">一键填充 12 bot(单人测试)</button>
+        <button id="resetBtn" class="danger">重置整局</button>
+      </div>
+      <p id="join-url" class="muted">玩家加入 URL: <a></a></p>
+    </section>
+
+    <section id="game" class="hidden">
+      <div class="actions-row">
+        <button id="nextBtn" class="primary">下一步</button>
+        <button id="announceBtn">公布死讯</button>
+        <button id="voteToolBtn">发起投票工具</button>
+        <button id="completeVoteBtn">结算投票工具</button>
+        <button id="randomDrawBtn">随机取号</button>
+        <button id="enterNightBtn">进入夜间</button>
+        <button id="eliminatePlayerBtn" class="danger">淘汰玩家</button>
+        <button id="reviewBtn" onclick="window.location='/review?key=' + (new URLSearchParams(location.search).get('key') || localStorage.getItem('wolfkilling_fastapi_admin_key') || '')">查看全局复盘</button>
+        <button id="resetBtn2" class="danger">重置</button>
+      </div>
+      <div class="actions-row" id="checkWinRow" style="border-top:1px solid var(--line);padding-top:12px;margin-top:12px">
+        <span class="muted" style="font-size:13px;line-height:1.5">胜负由法官手动判定(任何阶段都可以判,判完即结束本局):</span>
+        <button id="goodWinBtn" class="primary" type="button" style="background:var(--green)">✅ 好人阵营胜</button>
+        <button id="wolfWinBtn" class="danger" type="button">🐺 狼人阵营胜</button>
+      </div>
+      <div class="info">
+        <p>当前阶段: <b id="phase-name"></b></p>
+        <p>已就绪 <b id="ready-count2">0</b> / <b id="required2">12</b></p>
+        <p>公共信息: <span id="public-message"></span></p>
+        <p>存活玩家: <span id="alive-players"></span></p>
+        <p>票型: <span id="vote-pattern"></span></p>
+      </div>
+    </section>
+  </main>
+
+  <!-- 发起投票 / 淘汰玩家 弹窗容器 -->
+  <div id="setupModal" class="hidden" style="position:fixed;inset:0;z-index:50;background:rgba(6,8,11,0.94);overflow:auto;padding:24px">
+    <div class="card" style="max-width:680px;margin:auto">
+      <button id="closeSetupModal" class="secondary" style="float:right">关闭</button>
+      <div class="brand" id="setupModalBrand">SETUP</div>
+      <h1 id="setupModalTitle">设置</h1>
+      <div id="setupContent"></div>
+    </div>
+  </div>
+  <script src="/static/judge.js"></script>
+  <script>
+    // 兜底:即使 judge.js 加载失败,这个全局函数也能让按钮工作
+    // 注意:不能 reload —— reload 会断掉 WebSocket 连接
+    function doNext() {
+      const key = new URLSearchParams(location.search).get('key') || localStorage.getItem('wolfkilling_fastapi_admin_key') || '';
+      fetch('/api/judge/next', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-Admin-Key': key},
+        body: '{}'
+      })
+        .then(r => r.json().then(j => ({status: r.status, j})))
+        .then(({status, j}) => {
+          if (status >= 400) {
+            alert('失败：' + (j.detail || JSON.stringify(j)));
+          } else {
+            console.log('next OK', j);
+            // judge.js 没加载时没有 WS 推送,法官端看不到新 phase,需手动 Ctrl+R 刷新
+            alert('推进成功,请手动刷新页面查看新阶段');
+          }
+        })
+        .catch(e => alert('网络错误：' + e));
+    }
+  </script>
+</body>
+</html>

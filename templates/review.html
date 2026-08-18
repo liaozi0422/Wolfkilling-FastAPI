@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>狼人杀 · 全局复盘</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/endgame.css">
+  <style>
+    .review-wrap { max-width: 960px; margin: 0 auto; padding: 24px; color: #e6e6e6; }
+    .review-wrap h1 { font-size: 32px; margin: 0 0 8px; }
+    .review-wrap h2 { font-size: 22px; margin: 32px 0 12px; color: #f5b14a; border-bottom: 1px solid #2a3242; padding-bottom: 8px; }
+    .review-wrap h3 { font-size: 17px; margin: 20px 0 8px; color: #b5c5d6; }
+    .review-wrap .winner { font-size: 28px; padding: 16px; text-align: center; background: linear-gradient(135deg, #2a3242, #1a2030); border-radius: 12px; margin: 16px 0; border: 1px solid #f5b14a; }
+    .review-wrap .meta { color: #8a96a8; font-size: 14px; }
+    .review-wrap .player-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+    .review-wrap .player-card { background: #1c2230; border: 1px solid #2a3242; border-radius: 10px; padding: 12px; position: relative; }
+    .review-wrap .player-card.good { border-color: #3a8a5c; }
+    .review-wrap .player-card.wolf { border-color: #b53a4a; background: #2a1a1f; }
+    .review-wrap .player-card.dead { opacity: 0.55; }
+    .review-wrap .player-card .seat { font-size: 18px; font-weight: 700; color: #f5b14a; }
+    .review-wrap .player-card .name { color: #d4dde8; font-size: 14px; margin-left: 4px; }
+    .review-wrap .player-card .role { font-size: 16px; margin-top: 6px; }
+    .review-wrap .player-card .state { font-size: 12px; margin-top: 4px; }
+    .review-wrap .player-card.dead .state { color: #d24b55; }
+    .review-wrap .player-card.alive .state { color: #62c995; }
+    .review-wrap .player-card .badge { position: absolute; top: 8px; right: 8px; font-size: 10px; padding: 2px 6px; border-radius: 4px; }
+    .review-wrap .player-card .badge.bot { background: #354052; color: #b5c5d6; }
+    .review-wrap .player-card .badge.dead-tag { background: #5a1a26; color: #ffb0bb; }
+    .review-wrap .player-card .badge.white { background: #4a3a1a; color: #ffd700; }
+    .review-wrap .night-block { background: #1c2230; border: 1px solid #2a3242; border-radius: 10px; padding: 14px 18px; margin: 10px 0; }
+    .review-wrap .night-block h3 { margin-top: 0; color: #d4dde8; }
+    .review-wrap .night-block .row { display: flex; gap: 12px; flex-wrap: wrap; margin: 6px 0; }
+    .review-wrap .night-block .label { color: #8a96a8; min-width: 100px; }
+    .review-wrap .night-block .value { color: #e6e6e6; }
+    .review-wrap .night-block .value.wolf { color: #ff8a96; }
+    .review-wrap .night-block .value.death { color: #ff8a96; font-weight: 600; }
+    .review-wrap .events { background: #15191f; border-left: 3px solid #f5b14a; padding: 12px 18px; border-radius: 0 8px 8px 0; }
+    .review-wrap .events .item { padding: 4px 0; color: #b5c5d6; }
+    .review-wrap .day-block { background: #1c2230; border: 1px solid #2a3242; border-radius: 10px; padding: 14px 18px; margin: 10px 0; }
+    .review-wrap .day-block .pattern { color: #f5b14a; font-family: monospace; padding: 4px 0; }
+    .review-wrap .back { display: inline-block; margin-bottom: 16px; color: #f5b14a; text-decoration: none; }
+    .review-wrap .back:hover { text-decoration: underline; }
+    .review-wrap .empty { color: #8a96a8; font-style: italic; padding: 12px; text-align: center; }
+  </style>
+</head>
+<body>
+  <main class="review-wrap">
+    <a class="back" href="/judge?key={{ request.query_params.get('key','') }}">← 返回法官台</a>
+    <h1>全局复盘</h1>
+    <p class="meta">板子: <b>{{ data.board }}</b> · 第 {{ data.day }} 天 · 第 {{ data.night_number }} 夜</p>
+    {% if data.winner %}
+      <div class="winner">{{ data.winner }}</div>
+    {% else %}
+      <div class="winner" style="border-color:#5a6a7a">游戏进行中…</div>
+    {% endif %}
+
+    <h2>👥 玩家身份(共 {{ data.players|length }} 人)</h2>
+    <div class="player-grid">
+      {% for p in data.players %}
+        <div class="player-card {{ 'wolf' if p.role in ['狼人','狼王','狼美人','机械狼','诡术师'] else 'good' }} {{ 'dead' if not p.alive else 'alive' }}">
+          {% if p.is_bot %}<span class="badge bot">BOT</span>{% endif %}
+          {% if not p.alive %}<span class="badge dead-tag">出局</span>{% endif %}
+          {% if p.revealed_white_god %}<span class="badge white">白神亮明</span>{% endif %}
+          <div><span class="seat">{{ p.seat }}号</span><span class="name">{{ p.name }}</span></div>
+          <div class="role">{{ p.role_emoji }} {{ p.role }}</div>
+          <div class="state">{% if p.alive %}✓ 存活{% else %}✗ 已离场{% endif %}</div>
+        </div>
+      {% endfor %}
+    </div>
+
+    <h2>🌙 夜间行动(共 {{ data.nights|length }} 夜)</h2>
+    {% if data.nights %}
+      {% for n in data.nights %}
+        <div class="night-block">
+          <h3>第 {{ n.night_number }} 夜(白天 {{ n.day }})</h3>
+          {% if data.is_dream_wolf %}
+          <div class="row">
+            <span class="label">梦游者:</span>
+            <span class="value">
+              {{ n.dream_target_str or '—' }}
+              {% if n.dream_repeated %}<span style="color:#d6aa5b;margin-left:6px">⚠️ 连梦出局</span>{% endif %}
+            </span>
+          </div>
+          {% else %}
+          <div class="row">
+            <span class="label">守卫守护:</span>
+            <span class="value">{{ n.guard_target_str }}</span>
+          </div>
+          {% endif %}
+          <div class="row">
+            <span class="label">狼人击杀:</span>
+            <span class="value wolf">{{ n.wolf_target_str }}</span>
+          </div>
+          <div class="row">
+            <span class="label">女巫:</span>
+            <span class="value">
+              {% if n.witch_save %}解药救 {{ n.witch_save }}号 · {% endif %}
+              {% if n.witch_poison %}毒药杀 {{ n.witch_poison_str }}{% endif %}
+              {% if not n.witch_save and not n.witch_poison %}未用药{% endif %}
+            </span>
+          </div>
+          <div class="row">
+            <span class="label">预言家查验:</span>
+            <span class="value">
+              {% if n.seer_target %}
+                {{ n.seer_target_str }} · 结果:
+                {% if n.seer_result == '狼人' or n.seer_result == True %}<span class="value wolf">🐺 狼人</span>
+                {% elif n.seer_result == '好人' or n.seer_result == False %}✓ 好人
+                {% else %}{{ n.seer_result }}
+                {% endif %}
+              {% else %}—{% endif %}
+            </span>
+          </div>
+          {% if data.is_mixed_blood %}
+          <div class="row">
+            <span class="label">混血儿榜样:</span>
+            <span class="value">{{ n.mixed_blood_target_str or '—' }}</span>
+          </div>
+          {% endif %}
+          <div class="row">
+            <span class="label">当晚死亡:</span>
+            <span class="value death">{{ n.deaths_str }}</span>
+          </div>
+        </div>
+      {% endfor %}
+    {% else %}
+      <div class="empty">暂无夜间数据(游戏尚未进行到夜晚)</div>
+    {% endif %}
+
+    <h2>☀️ 白天行动(共 {{ data.days|length }} 天)</h2>
+    {% if data.days %}
+      {% for d in data.days %}
+        <div class="day-block">
+          <h3>第 {{ d.day }} 天 · {{ d.type }}</h3>
+          {% if d.pattern %}
+            {% for p in d.pattern %}
+              <div class="pattern">{{ p }}</div>
+            {% endfor %}
+          {% endif %}
+          {% if d.result %}<p>{{ d.result }}</p>{% endif %}
+        </div>
+      {% endfor %}
+    {% else %}
+      <div class="empty">暂无白天数据</div>
+    {% endif %}
+
+    <h2>📜 事件流</h2>
+    {% if data.events %}
+      <div class="events">
+        {% for e in data.events %}<div class="item">{{ e }}</div>{% endfor %}
+      </div>
+    {% else %}
+      <div class="empty">暂无事件</div>
+    {% endif %}
+  </main>
+</body>
+</html>

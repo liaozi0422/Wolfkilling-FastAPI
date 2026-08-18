@@ -1,0 +1,67 @@
+# ========== Python ==========
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# 虚拟环境
+.venv/
+venv/
+env/
+ENV/
+
+# ========== 依赖 / 构建 ==========
+build/
+dist/
+*.whl
+*.tar.gz
+pip-wheel-metadata/
+*.spec
+
+# ========== IDE ==========
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# ========== OS ==========
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ========== Windows / PowerShell ==========
+*.tmp
+*.bak
+*.log
+~$*
+*.lnk
+
+# ========== 本地配置 / 密钥 ==========
+.env
+.env.local
+*.local
+secrets.*
+*.key
+*.pem
+
+# ========== 项目特定 ==========
+# 板子规则 txt，从原 Wolfkilling 项目同步；本仓库不存
+boards_data/
+# 一次性复制脚本
+copy_boards.py
+
+# ========== 临时脚本 / 备份目录 ==========
+# 一次性插入/迁移脚本
+__insert.py
+# 任何 .trash_backup_* 备份目录
+.trash_backup_*/
+# 一次性 SQL / 数据迁移文件
+*.sql
+!schema.sql

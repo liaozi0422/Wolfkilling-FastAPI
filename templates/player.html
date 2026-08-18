@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>狼人杀 · 玩家端</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/endgame.css">
+</head>
+<body class="player">
+  <main id="app">
+    <section id="join" class="card">
+      <div class="brand">WOLFKILLING</div>
+      <h1>加入游戏</h1>
+      <p class="muted" id="board-info">12人预女猎白混</p>
+      <label>座位号
+        <input id="seat" type="number" min="1" max="12" placeholder="1-12">
+      </label>
+      <label>线下抽到的身份
+        <select id="role"></select>
+      </label>
+      <label>你的姓名
+        <input id="name" maxlength="5" placeholder="1-5个汉字或英文字母">
+      </label>
+      <button id="joinBtn">确认绑定</button>
+      <p id="joinError" class="error"></p>
+    </section>
+
+    <section id="game" class="hidden">
+      <div class="top">
+        <span id="day"></span>
+        <span id="identity"></span>
+        <span id="countdown" class="countdown hidden"></span>
+        <span id="ws-status" class="ws-status disconnected">●</span>
+      </div>
+      <div id="screen" class="screen"></div>
+    </section>
+  </main>
+  <script src="/static/player.js"></script>
+</body>
+</html>

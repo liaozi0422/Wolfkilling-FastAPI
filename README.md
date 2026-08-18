@@ -332,3 +332,5 @@ D:\Wolfkilling-FastAPI\
 当前已有的回归测试:
 - `tests/test_seer_enter_night_bug.py` —— 验证 enter-night 后预言家能正常选目标(2026-08-16 bug 复盘,§4.8)
 - `tests/test_announce_death_hides_bug.py` —— 验证公布死讯前死者端不显示"你已离场"(2026-08-16 bug 复盘,§4.9)
+#   W o l f k i l l i n g - F a s t A P I  
+ 

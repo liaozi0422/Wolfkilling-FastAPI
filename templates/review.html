@@ -145,6 +145,48 @@
       <div class="empty">暂无白天数据</div>
     {% endif %}
 
+    {% if data.is_mirror %}
+    <h2>🪞 镜影迷踪专属信息</h2>
+    <div class="night-block">
+      <div class="row">
+        <span class="label">机械狼已学身份:</span>
+        <span class="value"><b style="color:#d6aa5b">{{ data.mech_learned_role or '尚未学习' }}</b></span>
+      </div>
+      <div class="row">
+        <span class="label">机械狼技能状态:</span>
+        <span class="value">
+          {% if data.mech_learned_role == '狼人' %}
+            破盾刀 ·
+            {% if data.mech_skill_used %}<span style="color:#d24b55">已使用</span>
+            {% else %}<span style="color:#62c995">可用</span>{% endif %}
+          {% elif data.mech_learned_role == '女巫' %}
+            毒药 ·
+            {% if data.mech_skill_used %}<span style="color:#d24b55">已使用</span>
+            {% else %}<span style="color:#62c995">可用</span>{% endif %}
+          {% elif data.mech_learned_role == '守卫' %}
+            <span style="color:#62c995">每夜可用(守护)</span>
+          {% elif data.mech_learned_role == '魔镜少女' %}
+            查验 ·
+            {% if data.mech_skill_used %}<span style="color:#d24b55">已使用</span>
+            {% else %}<span style="color:#62c995">每夜可用(查验)</span>{% endif %}
+          {% else %}-{% endif %}
+        </span>
+      </div>
+      <div class="row">
+        <span class="label">本夜机械狼技能目标:</span>
+        <span class="value">{{ data.mech_skill_target_str or '本夜未使用' }}</span>
+      </div>
+      <div class="row" style="border-top:1px solid #2a3242;margin-top:8px;padding-top:8px">
+        <span class="label">魔镜少女查验:</span>
+        <span class="value">
+          {% if data.mirror_target %}
+            {{ data.mirror_target_str }} → <b style="color:#d6aa5b">{{ data.mirror_result or '?' }}</b>
+          {% else %}本夜未查验{% endif %}
+        </span>
+      </div>
+    </div>
+    {% endif %}
+
     <h2>📜 事件流</h2>
     {% if data.events %}
       <div class="events">

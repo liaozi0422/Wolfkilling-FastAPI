@@ -18,7 +18,6 @@ from app.core.automation import DEFAULT_PHASE_TIMEOUTS
 from app.core.state import (
     game,
     game_lock,
-    is_dream_wolf_board,
     is_mixed_blood_board,
     is_mirror_board,
     judge_payload_cached,
@@ -109,9 +108,16 @@ async def judge_next(
             # "下一步" 按钮在白天不再有效 —— 用工具控制节奏
             raise HTTPException(409, "白天阶段请用工具控制(淘汰玩家/投票工具/胜负判定/进入下一夜)")
         elif cur == Phase.HUNTER_TURN:
-            # 2026-08-17 改:HUNTER_TURN 不再被 announce-deaths 切换到(新设计不要
-            # 这个阶段)。如果还在 HUNTER_TURN(异常路径),让法官手动回 DAY_BREAK。
-            game.pending_hunter = None
+            # 2026-08-19 改:HUNTER_TURN 阶段(白天猎人/狼王被 vote 出局后) ——
+            # 法官通过 /api/judge/hunter-shoot 端点处理(选目标/不发动),
+            # 这里只能防御性兜底:有 pending_hunter 但超时未处理 → 转 HUNTER_RESULT(不发动)
+            if game.pending_hunter is not None:
+                game.hunter_shoot_target = None
+                game.public_message = f"{game.pending_hunter}号超时未发动技能。"
+                game.pending_hunter = None
+            nxt = Phase.HUNTER_RESULT
+        elif cur == Phase.HUNTER_RESULT:
+            # 2026-08-19 改:HUNTER_RESULT 阶段(语音"玩家技能已经结算") → 回 DAY_BREAK
             nxt = Phase.DAY_BREAK
         else:
             raise HTTPException(500, f"未知阶段 {cur}")
@@ -126,19 +132,29 @@ async def judge_next(
 
 
 def _first_night_phase() -> Phase:
-    """根据板子返回第一夜的第一个 phase。
+    """根据板子返回当前夜的第一个 phase。
 
-    - 12人狼王摄梦 → 摄梦人(DREAMER_TURN)优先
-    - 12人预女猎白混:混血儿没选榜样 → 混血儿先(MIXED_TURN)
-    - 12人镜影迷踪 → 机械狼学习(MECH_LEARN)
-    - 其他板子 → 狼人(WOLF_TURN)
+    设计:复用 night_phase_order() 的解析逻辑(读 BOARD_META),这样板子的 phase 顺序只在
+    configs.py 里维护一份,这里不再硬编码"狼王摄梦 = DREAMER_TURN"这种特例。
+
+    例外:12人预女猎白混首夜 — 混血儿没选榜样时,必须先 MIXED_TURN(榜样是次夜
+    之前的固定动作),其他 phase 不能先动。
+
+    - 12人预女猎白混:混血儿没选榜样 → 混血儿先(MIXED_TURN);否则走 night_phases[0]
+    - 12人镜影迷踪:第一夜走 first_night_phases[0](MECH_LEARN);次夜走 night_phases[0](MECH_KNIFE_CHECK)
+    - 12人狼王摄梦:始终走 night_phases[0](HUNTER_CHECK,2026-08-20 修:之前硬编码 DREAMER_TURN
+      跳过了猎人确认开枪状态)
+    - 其他板子 → WOLF_TURN
     """
-    if is_dream_wolf_board():
-        return Phase.DREAMER_TURN
+    from app.core.automation import night_phase_order
+
+    # 12人预女猎白混首夜特例:混血儿没定榜样 → 必须先 MIXED_TURN
     if is_mixed_blood_board() and game.mixed_blood_target is None:
         return Phase.MIXED_TURN
-    if is_mirror_board():
-        return Phase.MECH_LEARN
+    # 复用 night_phase_order() 解析 BOARD_META 的 phase 顺序,跟 _next_phase() 走同一份
+    order = night_phase_order()
+    if order:
+        return order[0]
     return Phase.WOLF_TURN
 
 
@@ -174,8 +190,20 @@ async def announce_deaths(
         # 2026-08-17 改:不再切 HUNTER_TURN(新设计不要这个阶段)。
         # pending_hunter 仍设着,法官在"淘汰玩家"页面用 exit_type="hunter_shot"
         # 路径发动技能。
+    # 2026-08-19 改:announce-deaths 后若 pending_hunter 仍设,自动转 HUNTER_TURN 阶段
+    # (跟白天 vote 出局猎人走同一条路:法官弹窗选目标/不发动)
+    if game.pending_hunter is not None:
+        game.phase = Phase.HUNTER_TURN
+        game.phase_started = time.time()
+        game.phase_deadline = time.time() + 60
     await touch_and_broadcast(ws_manager.broadcast)
-    return {"ok": True, "message": game.public_message}
+    return {
+        "ok": True,
+        "message": game.public_message,
+        # 2026-08-19 改:announce-deaths 后若 pending_hunter 仍设,转 HUNTER_TURN 阶段
+        "phase": game.phase.value,
+        "pending_hunter": game.pending_hunter,
+    }
 
 
 # ---- 发起投票工具 ----
@@ -270,7 +298,10 @@ async def eliminate_options(
     key: Optional[str] = Query(default=None),
     x_admin_key: Optional[str] = Header(default=None),
 ):
-    """淘汰玩家的可选玩家 + 出局方式。"""
+    """淘汰玩家的可选玩家 + 出局方式。
+
+    2026-08-19 改:删除 hunter_shot 选项(由 HUNTER_TURN 阶段 + /api/judge/hunter-shoot 端点替代)。
+    """
     if not admin_ok(x_admin_key, key):
         raise HTTPException(403, "forbidden")
     async with game_lock:
@@ -281,7 +312,7 @@ async def eliminate_options(
             for p in sorted(game.players.values(), key=lambda x: x.seat)
             if p.alive
         ]
-        return {"players": players, "exit_types": ["self_explode", "vote", "hunter_shot"]}
+        return {"players": players, "exit_types": ["self_explode", "vote"]}
 
 
 @router.post("/api/judge/eliminate")
@@ -292,11 +323,11 @@ async def eliminate(
 ):
     """白天淘汰一个玩家。
 
-    body: {seat: int, exit_type: 'self_explode' | 'vote' | 'hunter_shot', target?: int}
+    2026-08-19 改:删除 hunter_shot 选项 ——
     - self_explode:角色必须是 狼人/狼王/诡术师
     - vote:白痴翻牌免于出局 / 白神翻牌出局 / 其他按投票出局
-    - hunter_shot:被淘汰的 seat 必须是 猎人/狼王(已经死亡),target 必填(被开枪带走的玩家)。
-      一次提交同时结算"猎人被投票 + 猎人开枪带走 target",跳过后续 HUNTER_TURN 阶段(法官全权代理)。
+      - **猎人/狼王被 vote 出局后,会自动转 HUNTER_TURN 阶段(语音播报"X号玩家是否发动技能"),
+        法官端弹窗选"被带走的人"或"不发动技能",通过 /api/judge/hunter-shoot 端点处理。**
     """
     if not admin_ok(x_admin_key, key):
         raise HTTPException(403, "forbidden")
@@ -305,8 +336,8 @@ async def eliminate(
     except (TypeError, ValueError):
         raise HTTPException(400, "座位号无效")
     exit_type = body.get("exit_type")
-    if exit_type not in {"self_explode", "vote", "hunter_shot"}:
-        raise HTTPException(400, "请选择狼人自爆、投票出局或开枪带走")
+    if exit_type not in {"self_explode", "vote"}:
+        raise HTTPException(400, "请选择狼人自爆或投票出局(开枪走 HUNTER_TURN 阶段)")
     target_raw = body.get("target")
     target: Optional[int]
     if target_raw is None or target_raw == "":
@@ -323,15 +354,13 @@ async def eliminate(
         player = game.players.get(seat)
         if not player:
             raise HTTPException(409, "该玩家不存在")
-        # 2026-08-17 改:hunter_shot 路径允许已死但 pending_hunter 仍设的玩家
-        # (夜间被刀的猎人在 announce-deaths 后 alive=False,法官全权代理发动技能)
-        if not player.alive and exit_type != "hunter_shot":
+        if not player.alive:
             raise HTTPException(409, "该玩家已经离场")
-        if not player.alive and exit_type == "hunter_shot" and game.pending_hunter != seat:
-            raise HTTPException(409, f"{seat}号已离场且 pending_hunter≠{seat},不能发动技能")
 
         message = ""
         linked = None
+        # 2026-08-19 改:标记是否需要转 HUNTER_TURN
+        needs_hunter_turn = False
 
         if exit_type == "self_explode":
             if player.role not in {"狼人", "狼王", "诡术师"}:
@@ -351,59 +380,34 @@ async def eliminate(
             kill(seat, "vote")
             message = f"{seat}号玩家被投票出局,翻牌为白神,白神出局。"
 
-        elif exit_type == "hunter_shot":
-            # 开枪带走:被淘汰的 seat 必须是 猎人/狼王(法官全权代理:直接结算 + 选被带走的人)
-            if player.role not in {"猎人", "狼王"}:
-                raise HTTPException(409, "只有猎人/狼王可以选择开枪带走")
-            # 2026-08-17 改:允许已死但 pending_hunter 仍设的玩家发动技能(新设计下,
-            # 夜间被刀的猎人在 announce-deaths 后 alive=False,但 pending_hunter
-            # 仍设,法官在"淘汰玩家"页面用 hunter_shot 路径发动技能)
-            if not player.alive and game.pending_hunter != seat:
-                raise HTTPException(409, f"{seat}号已离场且 pending_hunter≠{seat},不能发动技能")
-            if target is None:
-                raise HTTPException(400, "开枪带走必须指定被带走的玩家")
-            if target == seat:
-                raise HTTPException(400, "不能带走自己")
-            target_player = game.players.get(target)
-            if not target_player or not target_player.alive:
-                raise HTTPException(400, "被带走的玩家无效(必须存活)")
-            from app.core.rules import kill
-            if player.alive:
-                kill(seat, "vote")  # 投票出局路径:猎人/狼王被投票出局
-            else:
-                # 2026-08-17 改:已死玩家(夜间被刀)路径 — 不再调 kill(因为已经死了),
-                # 只记 review_event 让复盘能看出"法官在 X 夜帮猎人发动了技能"
-                log.info(
-                    "[eliminate] %s号%s已离场(夜间被刀),法官用 hunter_shot 发动技能带走%s",
-                    seat, player.role, target,
-                )
-            kill(target, "hunter_shot")  # 立即结算开枪带走
-            # 由于法官已经全权处理完,清掉 pending_hunter,不走 HUNTER_TURN 阶段
-            game.pending_hunter = None
-            if player.alive:
-                message = f"{seat}号{player.role}被投票出局,开枪带走{target}号玩家。"
-            else:
-                message = f"{seat}号{player.role}发动技能,开枪带走{target}号玩家。"
-
         else:
             from app.core.rules import kill
             kill(seat, "vote")
-            message = f"{seat}号玩家被投票出局。"
+            # 2026-08-19 改:猎人/狼王/机械狼(学到猎人)被 vote 出局 → 触发 HUNTER_TURN 阶段
+            # (法官在 /api/judge/hunter-shoot 端点选目标/不发动,而不是一次性提交)
+            # 2026-08-19 改 ②:不透露身份 — 消息统一用"X号玩家被投票出局",不写"猎人/狼王/机械狼"
+            is_shooter = player.role in {"猎人", "狼王"} or (
+                player.role == "机械狼" and game.mech_learned_role == "猎人"
+            )
+            if is_shooter:
+                # pending_hunter 不动(留到 announce-deaths 时 settle_night 已设,或这里重新设)
+                # 白天被 vote 出局路径:kill(seat,"vote") 内部已检查 shooter_blocked,
+                # vote 不在 HUNTER_BLOCKED_CAUSES,所以 pending_hunter 已被设
+                if game.pending_hunter == seat:
+                    needs_hunter_turn = True
+                    message = f"{seat}号玩家被投票出局。"  # 不透露身份
+                else:
+                    # 防御性:正常情况 kill 已设 pending_hunter
+                    message = f"{seat}号玩家被投票出局。"
+            else:
+                message = f"{seat}号玩家被投票出局。"
 
         game.public_message = message
-        # 2026-08-17 改:vote / hunter_shot 路径下不再切 HUNTER_TURN(新设计不要
-        # 这个阶段)。如果猎人是被投票出局的,法官应该在 eliminate 提交时
-        # 直接选 exit_type="hunter_shot" + target=<被带走的人> 一次提交完成;
-        # 不会到这里(因为 hunter_shot 分支已经 game.pending_hunter = None)。
-        # 保留这个分支作为防御性兜底:如果 pending_hunter 仍设着,清掉即可(法官
-        # 自行在"淘汰玩家"页面再次点 hunter_shot 发动技能)。
-        if game.pending_hunter and exit_type != "hunter_shot":
-            log.warning(
-                "[eliminate] vote 路径后 pending_hunter 仍=%s,"
-                " 法官应在'淘汰玩家'页面再次提交 hunter_shot 发动技能(新设计)",
-                game.pending_hunter,
-            )
-            game.pending_hunter = None
+        # 2026-08-19 改:猎人/狼王被 vote 出局 → 转 HUNTER_TURN 阶段(法官弹窗)
+        if needs_hunter_turn and game.pending_hunter is not None:
+            game.phase = Phase.HUNTER_TURN
+            game.phase_started = time.time()
+            game.phase_deadline = time.time() + 60  # 法官弹窗,等 60s
         game.review_events.append(f"第{game.day}天:{message}")
 
     await touch_and_broadcast(ws_manager.broadcast)
@@ -413,7 +417,112 @@ async def eliminate(
         "linked": linked,
         "exit_type": exit_type,
         "phase": game.phase.value,
+        "needs_hunter_turn": needs_hunter_turn,
+        "pending_hunter": game.pending_hunter,
     }
+
+
+# ---- 猎人开枪(白天) ----
+# 2026-08-19 改:猎人/狼王在白天被 vote 出局后,自动转 HUNTER_TURN 阶段,
+# 法官端弹窗选"被带走的人"或"不发动技能",通过本端点处理。
+# 行为跟旧 Flask 项目的 /api/judge/hunter_shot 一致(单端点,跟 eliminate 分离)
+
+
+@router.post("/api/judge/hunter-shoot")
+async def hunter_shoot(
+    body: dict,
+    key: Optional[str] = Query(default=None),
+    x_admin_key: Optional[str] = Header(default=None),
+):
+    """猎人/狼王在 HUNTER_TURN 阶段选"被带走的人"或"不发动技能"。
+
+    body: {target: int | null}
+    - target=null:不发动技能(直接进 HUNTER_RESULT 阶段)
+    - target=N:N 号玩家被开枪带走
+
+    适用场景:
+    1. 白天被 vote 出局的猎人/狼王(pending_hunter=seat, phase=HUNTER_TURN)
+    2. 夜间被狼刀杀的猎人(announce-deaths 后法官可在 HUNTER_TURN 阶段处理)
+    """
+    if not admin_ok(x_admin_key, key):
+        raise HTTPException(403, "forbidden")
+    target_raw = body.get("target")
+    target: Optional[int]
+    if target_raw is None or target_raw == "":
+        target = None
+    else:
+        try:
+            target = int(target_raw)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "目标无效")
+
+    async with game_lock:
+        if game.phase != Phase.HUNTER_TURN:
+            raise HTTPException(409, f"当前阶段({game.phase.value})不是 HUNTER_TURN,不能发动技能")
+        if game.pending_hunter is None:
+            raise HTTPException(409, "没有待发动技能的猎人")
+
+        hunter_seat = game.pending_hunter
+        hunter = game.players.get(hunter_seat)
+        if not hunter:
+            raise HTTPException(409, f"猎人/狼王{hunter_seat}号不存在")
+        # 2026-08-19 改:机械狼学到猎人后也能发动技能(底层 kill() 已设 pending_hunter)
+        is_shooter = hunter.role in {"猎人", "狼王"} or (
+            hunter.role == "机械狼" and game.mech_learned_role == "猎人"
+        )
+        if not is_shooter:
+            raise HTTPException(409, f"{hunter_seat}号没有开枪技能,不能发动技能")
+
+        message = ""
+        if target is None:
+            # 不发动技能
+            # 2026-08-19 改:不透露身份 — 统一用"X号玩家选择不发动技能"
+            message = f"{hunter_seat}号玩家选择不发动技能。"
+        else:
+            if target == hunter_seat:
+                raise HTTPException(400, "不能带走自己")
+            target_player = game.players.get(target)
+            if not target_player or not target_player.alive:
+                raise HTTPException(400, f"被带走的{target}号玩家无效(必须存活)")
+            # 2026-08-19:开抢带走 (hunter.alive 通常为 False,已死,但 vote 路径会 kill 它)
+            from app.core.rules import kill
+            kill(target, "hunter_shot")
+            # 2026-08-19 改:不透露身份 — 统一用"X号玩家发动技能,开枪带走Y号玩家"
+            message = f"{hunter_seat}号玩家发动技能,开枪带走{target}号玩家。"
+
+        # 2026-08-20 改:链式开枪 — kill() 内部(rules.py:275-279)如果发现 target 也是
+        # 猎人/狼王,会把 pending_hunter 设成 target。这里不要无脑清掉,改成:
+        # - 如果 pending_hunter 被设成新的人(链式):留在 HUNTER_TURN,法官端弹窗让选
+        #   chain_shooter 的 target(或不发动);public_message 拼成两段
+        # - 否则(target 不是猎人/狼王,或 target=None):按旧逻辑清掉 pending_hunter,转 HUNTER_RESULT
+        chain_pending = (
+            game.pending_hunter is not None and game.pending_hunter != hunter_seat
+        )
+
+        if chain_pending:
+            # 链式触发:target 也是猎人/狼王,且 hunter_can_shoot(target) == True
+            # 留在 HUNTER_TURN 阶段,法官端弹窗(同 eliminate → HUNTER_TURN 那条 UI 路径)
+            chain_seat = game.pending_hunter
+            game.hunter_shoot_target = target  # 记录上一把的开枪结果(供 review)
+            # 第一句"X号玩家发动技能,开枪带走Y号玩家" — 给语音播报
+            game.public_message = message
+            game.review_events.append(f"第{game.day}天:{message}")
+            # 不清 pending_hunter,让法官继续处理 chain_seat 的技能
+            game.phase = Phase.HUNTER_TURN
+            game.phase_started = time.time()
+            game.phase_deadline = time.time() + 60  # 法官弹窗,等 60s
+        else:
+            game.pending_hunter = None
+            game.hunter_shoot_target = target
+            game.public_message = message
+            game.review_events.append(f"第{game.day}天:{message}")
+            # 2026-08-19 改:转 HUNTER_RESULT 阶段(语音播"玩家技能已经结算"),3s 后回 DAY_BREAK
+            game.phase = Phase.HUNTER_RESULT
+            game.phase_started = time.time()
+            game.phase_deadline = time.time() + 3
+
+    await touch_and_broadcast(ws_manager.broadcast)
+    return {"ok": True, "message": message, "phase": game.phase.value}
 
 
 # ---- 随机抽签 ----

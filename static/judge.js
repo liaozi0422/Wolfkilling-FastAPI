@@ -7,6 +7,7 @@ let adminKey = new URLSearchParams(location.search).get('key') || localStorage.g
 let currentState = null;
 let lastPhase = null;  // 用于 phase 切换时自动播报
 let lastSpeech = null;  // 2026-08-17 改:同 phase 内 speech 字段值变化也播报(announce-deaths 后)
+let lastPendingHunter = null;  // 2026-08-21 改:链式开枪 — pending_hunter 换了人也算"新一轮需要弹窗"
 let ws = null;
 let reconnectDelay = 1000;
 
@@ -82,57 +83,8 @@ function updateCheckWinButtons(s) {
   wolf.style.opacity = enabled ? '1' : '0.4';
 }
 
-// 12人镜影迷踪专属信息(2026-08-18):法官需要这些信息执法
-function updateMirrorInfo(s) {
-  const block = $('#mirror-info');
-  if (!block) return;
-  if (!s || !s.is_mirror_board) {
-    block.classList.add('hidden');
-    return;
-  }
-  block.classList.remove('hidden');
-  // 机械狼已学身份
-  const learned = s.mech_learned_role;
-  $('#mech-learned-role').textContent = learned || '尚未学习(首夜)';
-  // 机械狼技能状态
-  const learnedEl = $('#mech-learned-role');
-  if (learned === '狼人') {
-    // 检查普通狼人是否存活(从 alive-players 信息推断:计算当前存活人数)
-    const aliveCount = (s.players || []).filter(p => p.alive).length;
-    // 更准确的方式:从 players 列表中找出角色为"狼人"的存活玩家
-    // 但法官看不到角色,只能从 mech_skill_target 推断
-    // 简单做法:看 game 状态中普通狼人是否还活着 — 这里用 mech_skill_target 是否存在来辅助判断
-    const skillStatus = s.mech_skill_used
-      ? '<span style="color:#d24b55">已使用(破盾刀)</span>'
-      : '<span style="color:#62c995">可用</span>';
-    $('#mech-skill-status').innerHTML = `破盾刀 ${skillStatus}`;
-  } else if (learned === '女巫') {
-    const skillStatus = s.mech_skill_used
-      ? '<span style="color:#d24b55">已使用(毒药)</span>'
-      : '<span style="color:#62c995">可用</span>';
-    $('#mech-skill-status').innerHTML = `毒药 ${skillStatus}`;
-  } else if (learned === '守卫') {
-    $('#mech-skill-status').innerHTML = '<span style="color:#62c995">每夜可用(守护)</span>';
-  } else if (learned === '魔镜少女') {
-    const status = s.mech_skill_used
-      ? '<span style="color:#d24b55">已使用</span>'
-      : '<span style="color:#62c995">每夜可用(查验)</span>';
-    $('#mech-skill-status').innerHTML = `查验 ${status}`;
-  } else {
-    $('#mech-skill-status').textContent = '-';
-  }
-  // 机械狼本夜技能目标
-  $('#mech-skill-target').textContent = s.mech_skill_target
-    ? `${s.mech_skill_target}号${nameOf(s.mech_skill_target) ? '·' + nameOf(s.mech_skill_target) : ''}`
-    : '本夜未使用';
-  // 魔镜少女查验结果
-  if (s.mirror_target) {
-    const tgt = `${s.mirror_target}号${nameOf(s.mirror_target) ? '·' + nameOf(s.mirror_target) : ''}`;
-    $('#mirror-check-result').innerHTML = `${tgt} → <b style="color:#d6aa5b">${s.mirror_result || '?'}</b>`;
-  } else {
-    $('#mirror-check-result').textContent = '本夜未查验';
-  }
-}
+// 2026-08-18 改:镜影迷踪专属信息(机械狼状态 / 技能目标 / 魔镜查验)已从法官台
+// 移至全局复盘页(/review)。法官台只保留每夜实时结算信息(死讯、票型等)。
 
 async function pollState() {
   if (!adminKey) return;
@@ -250,7 +202,6 @@ function applyState(s) {
     nextBtn.title = inDay ? '白天阶段请用工具控制(淘汰/投票/胜负/进入下一夜)' : '';
   }
   updateCheckWinButtons(s);
-  updateMirrorInfo(s);
 
   // 语音播报(2026-08-17 改):既支持 phase 切换也支持同 phase 内 speech 字段值变化
   // - phase 切换:覆盖"狼人请闭眼""女巫请睁眼"等 SPEECH 字典播报
@@ -260,8 +211,17 @@ function applyState(s) {
   } else if (lastPhase !== null && lastPhase !== s.phase && s.speech) {
     speak(s.speech);
   }
+  // 2026-08-19 改:HUNTER_TURN 阶段自动弹"发动技能"弹窗(每次 phase 进入 HUNTER_TURN 都弹)
+  // 2026-08-21 改:链式开枪 — phase 可能还是 HUNTER_TURN(没切走),但 pending_hunter 换了人
+  // (例:猎人A开枪带走学到猎人技能的机械狼B,后端 kill() 内部把 pending_hunter 设成 B,
+  //   phase 仍是 HUNTER_TURN)。只判 phase 切换会漏掉链 B 的弹窗。
+  if (s.phase === 'HUNTER_TURN' && s.pending_hunter &&
+      (lastPhase !== 'HUNTER_TURN' || lastPendingHunter !== s.pending_hunter)) {
+    setTimeout(() => openHunterShootSetup(s.pending_hunter), 200);
+  }
   lastPhase = s.phase;
   lastSpeech = s.speech;
+  lastPendingHunter = s.pending_hunter ?? null;
 }
 
 async function init() {
@@ -274,6 +234,7 @@ async function init() {
     // 首次进入先标 lastPhase = null,不播任何东西(等法官点过一次页面后再播)
     lastPhase = s.phase;
     lastSpeech = s.speech;  // 2026-08-17 改:同步初始化,避免刷新页面后重播已播过的 speech
+    lastPendingHunter = s.pending_hunter ?? null;  // 2026-08-21:同上,避免刷新页面后重弹 hunter shoot 弹窗
     currentState = s;
     connectWs();
     loadBoards();
@@ -467,18 +428,12 @@ async function openEliminateSetup() {
     const r = await api('/api/judge/eliminate-options');
     if (!r.players.length) { alert('没有存活玩家可以淘汰'); return; }
     const players = r.players;
-    // 2026-08-17 改:如果当前 state 有 pending_hunter(夜间被刀或投票出局的猎人/狼王
-    // 还没发动技能),在 modal 顶部显示高亮提示,告诉法官"可以发动技能"。
-    const pending = currentState.pending_hunter;
-    const pendingHint = pending
-      ? `<div class="card" style="background:#3a2e1a;border:1px solid #d6aa5b;padding:14px;margin-bottom:16px;color:#f5d998">
-          ⚠️ ${pending}号 可以发动技能(猎人/狼王) — 选他要"开枪带走",或选别人正常出局(不开枪)
-        </div>`
-      : '';
+    // 2026-08-19 改:删掉"开枪带走"选项 ——
+    // 现在猎人/狼王被 vote 出局后,会自动转 HUNTER_TURN 阶段,
+    // 法官端弹窗(openHunterShootSetup)选目标/不发动,而不是一次性提交。
     $('#setupModalBrand').textContent = 'ELIMINATE';
     $('#setupModalTitle').textContent = '淘汰玩家';
     $('#setupContent').innerHTML = `
-      ${pendingHint}
       <h3>选择玩家(被淘汰)</h3>
       <div id="eliminateTargets" class="targets">
         ${players.map(p => `<button class="secondary" data-eliminate-seat="${p.seat}" type="button">${p.seat}号${p.name ? '·' + p.name : ''}</button>`).join('')}
@@ -491,22 +446,12 @@ async function openEliminateSetup() {
         <label style="margin:0;display:flex;align-items:center;gap:10px">
           <input type="checkbox" value="vote" style="width:20px;height:20px;padding:0;margin:0"> 投票出局
         </label>
-        <label style="margin:0;display:flex;align-items:center;gap:10px">
-          <input type="checkbox" value="hunter_shot" style="width:20px;height:20px;padding:0;margin:0"> 开枪带走(仅猎人/狼王,需选被带走的人)
-        </label>
       </div>
-      <div id="hunterShotTargetBlock" class="hidden" style="margin:10px 0 20px">
-        <h3 style="margin-top:0">被带走的目标</h3>
-        <div id="hunterShotTargets" class="targets">
-          ${players.map(p => `<button class="secondary" data-shot-target="${p.seat}" type="button">${p.seat}号${p.name ? '·' + p.name : ''}</button>`).join('')}
-        </div>
-      </div>
-      <p class="muted">确认后立即结算角色技能和连带出局,无法撤销。</p>
+      <p class="muted">如果是猎人/狼王被投票出局,会自动弹窗让你选"开枪带走谁"或"不发动技能"。</p>
       <button id="confirmEliminate" class="danger" type="button">确认淘汰</button>`;
     $('#setupModal').classList.remove('hidden');
 
     let selectedSeat = null;
-    let selectedShotTarget = null;
     document.querySelectorAll('[data-eliminate-seat]').forEach(btn => {
       btn.onclick = () => {
         selectedSeat = +btn.dataset.eliminateSeat;
@@ -515,53 +460,14 @@ async function openEliminateSetup() {
           x.style.background = '';
         });
         btn.style.borderColor = '#d6aa5b';
-        // 选了被淘汰的人后,如果"开枪带走"模式,自动从被带走列表排除自己
-        if (selectedShotTarget === selectedSeat) {
-          selectedShotTarget = null;
-          document.querySelectorAll('[data-shot-target]').forEach(x => {
-            x.style.borderColor = '';
-            x.style.background = '';
-          });
-        }
       };
     });
-    document.querySelectorAll('[data-shot-target]').forEach(btn => {
-      btn.onclick = () => {
-        const seat = +btn.dataset.shotTarget;
-        if (seat === selectedSeat) {
-          alert('不能选择被淘汰的玩家自己作为被带走的目标');
-          return;
-        }
-        selectedShotTarget = seat;
-        document.querySelectorAll('[data-shot-target]').forEach(x => {
-          x.style.borderColor = '';
-          x.style.background = '';
-        });
-        btn.style.borderColor = '#d24b55';
-      };
-    });
-    // 单选 checkbox + 联动显示/隐藏"被带走的目标"
-    const shotBlock = $('#hunterShotTargetBlock');
     document.querySelectorAll('#eliminateTypes input').forEach(box => {
       box.onchange = () => {
         if (box.checked) {
           document.querySelectorAll('#eliminateTypes input').forEach(other => {
             if (other !== box) other.checked = false;
           });
-          // 切换显隐"被带走的目标"
-          if (box.value === 'hunter_shot') {
-            shotBlock.classList.remove('hidden');
-          } else {
-            shotBlock.classList.add('hidden');
-            selectedShotTarget = null;
-            document.querySelectorAll('[data-shot-target]').forEach(x => {
-              x.style.borderColor = '';
-              x.style.background = '';
-            });
-          }
-        } else if (!document.querySelector('#eliminateTypes input:checked')) {
-          // 都取消勾选,隐藏
-          shotBlock.classList.add('hidden');
         }
       };
     });
@@ -573,33 +479,97 @@ async function openEliminateSetup() {
       const labelMap = {
         'self_explode': '狼人自爆',
         'vote': '投票出局',
-        'hunter_shot': '开枪带走',
       };
       const label = labelMap[exitType];
-      if (exitType === 'hunter_shot' && selectedShotTarget === null) {
-        alert('开枪带走必须选择被带走的玩家');
-        return;
-      }
       const playerName = (selectedSeat) + '号';
-      const confirmMsg = exitType === 'hunter_shot'
-        ? `确认将 ${playerName} 按"开枪带走"结算(带走 ${selectedShotTarget}号)?`
-        : `确认将 ${playerName} 按"${label}"结算?`;
+      const confirmMsg = `确认将 ${playerName} 按"${label}"结算?`;
       if (!confirm(confirmMsg)) return;
       try {
         const body = { seat: selectedSeat, exit_type: exitType };
-        if (exitType === 'hunter_shot') body.target = selectedShotTarget;
         const result = await api('/api/judge/eliminate', {
           method: 'POST',
           body: JSON.stringify(body),
         });
         $('#setupModal').classList.add('hidden');
         if (result.message) alert(result.message);
+        // 2026-08-19 改:vote 出局猎人/狼王 → 后端返 needs_hunter_turn=True,自动弹 hunter-shoot 弹窗
+        if (result.needs_hunter_turn && result.pending_hunter) {
+          setTimeout(() => openHunterShootSetup(result.pending_hunter, r.players), 100);
+        }
       } catch (e) {
         alert('淘汰失败:' + e.message);
       }
     };
   } catch (e) {
     alert('加载玩家列表失败:' + e.message);
+  }
+}
+
+// ---- 弹窗:猎人开枪(HUNTER_TURN 阶段,法官选被带走的人/不发动技能) ----
+// 2026-08-19 新增:猎人/狼王被 vote 出局后,法官端弹窗选目标
+async function openHunterShootSetup(hunterSeat, alivePlayers) {
+  if (!currentState) return;
+  try {
+    // 优先用后端最新的存活玩家列表
+    let players = alivePlayers;
+    if (!players) {
+      const r = await api('/api/judge/vote-options');
+      players = r.players;
+    }
+    if (!players.length) {
+      alert('没有存活玩家可选');
+      return;
+    }
+    // 不能带走猎人自己
+    const candidates = players.filter(p => p.seat !== hunterSeat);
+    $('#setupModalBrand').textContent = 'HUNTER SHOOT';
+    $('#setupModalTitle').textContent = `${hunterSeat}号 发动技能`;
+    $('#setupContent').innerHTML = `
+      <p class="muted" style="color:#d6aa5b">猎人/狼王被投票出局,现在要发动技能:</p>
+      <h3>选择被带走的玩家</h3>
+      <div id="hunterShootTargets" class="targets">
+        ${candidates.map(p => `<button class="secondary" data-shot-target="${p.seat}" type="button">${p.seat}号${p.name ? '·' + p.name : ''}</button>`).join('')}
+      </div>
+      <p class="muted" style="margin-top:20px">也可以选择"不发动技能"。</p>
+      <button id="skipHunterShoot" class="secondary" type="button" style="margin-top:14px">不发动技能</button>
+      <button id="confirmHunterShoot" class="danger" type="button" style="margin-top:14px;margin-left:8px">确认带走</button>`;
+    $('#setupModal').classList.remove('hidden');
+
+    let selectedTarget = null;
+    document.querySelectorAll('[data-shot-target]').forEach(btn => {
+      btn.onclick = () => {
+        selectedTarget = +btn.dataset.shotTarget;
+        document.querySelectorAll('[data-shot-target]').forEach(x => {
+          x.style.borderColor = '';
+          x.style.background = '';
+        });
+        btn.style.borderColor = '#d24b55';
+      };
+    });
+    $('#confirmHunterShoot').onclick = async () => {
+      if (selectedTarget === null) { alert('请先选择被带走的玩家'); return; }
+      if (!confirm(`确认带走 ${selectedTarget}号 玩家?`)) return;
+      await submitHunterShoot(selectedTarget);
+    };
+    $('#skipHunterShoot').onclick = async () => {
+      if (!confirm(`确认 ${hunterSeat}号 不发动技能?`)) return;
+      await submitHunterShoot(null);
+    };
+  } catch (e) {
+    alert('加载弹窗失败:' + e.message);
+  }
+}
+
+async function submitHunterShoot(target) {
+  try {
+    const result = await api('/api/judge/hunter-shoot', {
+      method: 'POST',
+      body: JSON.stringify({ target }),
+    });
+    $('#setupModal').classList.add('hidden');
+    if (result.message) alert(result.message);
+  } catch (e) {
+    alert('发动技能失败:' + e.message);
   }
 }
 

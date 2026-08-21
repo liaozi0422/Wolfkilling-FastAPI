@@ -110,7 +110,8 @@ def test_法官_全权代理_发动_夜间被刀猎人_技能() -> None:
     print(f"[4] 猎人点确认:game.hunter_confirmed={confirmed}")
 
     # 5. 等到 WOLF_TURN(automation 推 phase)
-    deadline = time.time() + 10
+    # 2026-08-19 改:统一 15s 超时后,等 30s 以容纳 3s 最小停留 + phase 推进
+    deadline = time.time() + 30
     while time.time() < deadline:
         r = client.get("/api/judge", headers=_hdr_admin())
         if r.json()["phase"] == "WOLF_TURN":
@@ -205,52 +206,64 @@ def test_法官_全权代理_发动_夜间被刀猎人_技能() -> None:
 
     r = client.get("/api/judge", headers=_hdr_admin())
     js = r.json()
-    assert js["phase"] == "DAY_BREAK", (
-        f"announce-deaths 后 phase 应仍是 DAY_BREAK(新设计不切 HUNTER_TURN),实际: {js['phase']}"
+    # 2026-08-19 改:announce-deaths 后若 pending_hunter 仍设,自动转 HUNTER_TURN 阶段
+    # (跟白天 vote 出局猎人走同一条路:法官端弹窗选目标/不发动)
+    assert js["phase"] == "HUNTER_TURN", (
+        f"announce-deaths 后 phase 应转 HUNTER_TURN(2026-08-19 改),实际: {js['phase']}"
     )
     assert js.get("pending_hunter") == 7, (
-        f"announce-deaths 后 pending_hunter 应仍是 7(给法官 eliminate 用),实际: {js.get('pending_hunter')}"
+        f"announce-deaths 后 pending_hunter 应仍是 7,实际: {js.get('pending_hunter')}"
     )
     # 7 号猎人已死(announce-deaths 把 alive 设 False)
     p7 = next(p for p in js["players"] if p["seat"] == 7)
     assert not p7["alive"], f"7 号应已离场,实际: alive={p7['alive']}"
-    # 关键:announce-deaths 后,语音应是 "7号玩家是否发动技能。"
+    # 关键:HUNTER_TURN 阶段语音应是 "7号玩家是否发动技能。"
     assert js.get("speech") == "7号玩家是否发动技能。", (
-        f"announce-deaths 后 + pending_hunter=7,语音应是 '7号玩家是否发动技能。',"
+        f"HUNTER_TURN 阶段语音应是 '7号玩家是否发动技能。',"
         f"实际: {js.get('speech')!r}"
     )
-    print(f"[11] announce-deaths:phase=DAY_BREAK, pending_hunter=7, 7号已离场, 语音='{js.get('speech')}'")
+    print(f"[11] announce-deaths:phase=HUNTER_TURN, pending_hunter=7, 7号已离场, 语音='{js.get('speech')}'")
 
-    # 12. 关键:法官在"淘汰玩家"页面用 hunter_shot 路径发动技能
+    # 12. 关键:法官通过 /api/judge/hunter-shoot 端点选 5 号带走(替代旧的 eliminate hunter_shot)
     r = client.post(
-        "/api/judge/eliminate",
-        json={"seat": 7, "exit_type": "hunter_shot", "target": 5},
+        "/api/judge/hunter-shoot",
+        json={"target": 5},
         headers=_hdr_admin(),
     )
-    assert r.status_code == 200, f"eliminate hunter_shot 应 200,实际: {r.status_code} {r.text}"
-    elim = r.json()
-    assert elim["phase"] == "DAY_BREAK", (
-        f"eliminate 后 phase 应仍是 DAY_BREAK,实际: {elim['phase']}"
+    assert r.status_code == 200, f"hunter-shoot 应 200,实际: {r.status_code} {r.text}"
+    shoot = r.json()
+    assert shoot["phase"] == "HUNTER_RESULT", (
+        f"hunter-shoot 后 phase 应 HUNTER_RESULT,实际: {shoot['phase']}"
     )
-    assert "7号猎人发动技能" in elim["message"] or "7号猎人被投票出局" in elim["message"], (
-        f"eliminate 消息应包含猎人发动技能/被投票出局,实际: {elim.get('message')}"
+    # 2026-08-19 改:不透露身份 — 消息应统一是"7号玩家发动技能"而不是"7号猎人发动技能"
+    assert "7号玩家发动技能" in shoot["message"], (
+        f"hunter-shoot 消息应包含 '7号玩家发动技能'(不透露身份),实际: {shoot.get('message')}"
     )
-    print(f"[12] 法官 hunter_shot 发动技能:message={elim.get('message')!r}")
+    assert "猎人" not in shoot["message"], (
+        f"hunter-shoot 消息不应透露'猎人'身份,实际: {shoot.get('message')}"
+    )
+    print(f"[12] 法官 hunter-shoot 发动技能:message={shoot.get('message')!r}")
 
     # 13. 验证:7 号已死,5 号被带走
-    r = client.get("/api/judge", headers=_hdr_admin())
-    js = r.json()
-    p7 = next(p for p in js["players"] if p["seat"] == 7)
-    p5 = next(p for p in js["players"] if p["seat"] == 5)
-    assert not p7["alive"], f"7 号应已死,实际: {p7}"
-    assert not p5["alive"], f"5 号应被带走,实际: {p5}"
+    async def _check_after_shoot():
+        async with game_lock:
+            return (
+                game.players[7].alive,
+                game.players[5].alive,
+                game.pending_hunter,
+            )
+    alive7, alive5, pending = asyncio.run(_check_after_shoot())
+    assert alive7 is False, f"7 号应已死,实际: alive={alive7}"
+    assert alive5 is False, f"5 号应被带走,实际: alive={alive5}"
+    assert pending is None, f"hunter-shoot 后 pending_hunter 应清空,实际: {pending}"
     print(f"[13] 7号已死 + 5号被带走 (两个都没活)")
 
-    # 14. pending_hunter 已被清空
-    assert js.get("pending_hunter") is None, (
-        f"eliminate 后 pending_hunter 应清空,实际: {js.get('pending_hunter')}"
-    )
-    print(f"[14] pending_hunter 已清空")
+    # 14. 法官 next → HUNTER_RESULT → DAY_BREAK
+    r = client.post("/api/judge/next", headers=_hdr_admin())
+    assert r.status_code == 200
+    body = r.json()
+    assert body["phase"] == "DAY_BREAK", f"next 后 phase 应 DAY_BREAK,实际: {body['phase']}"
+    print(f"[14] HUNTER_RESULT → DAY_BREAK")
 
     print("\n[ALL PASS] 完整链路 OK:HUNTER_CHECK(开头)→ 猎人确认 → 夜晚流水线 → 狼刀杀猎人 → 法官全权代理发动技能")
 

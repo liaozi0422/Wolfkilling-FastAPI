@@ -40,8 +40,7 @@ DEFAULT_PHASE_TIMEOUTS: dict[Phase, int] = {
     Phase.WOLF_TURN: 60,
     Phase.WITCH_TURN: 30,
     Phase.SEER_TURN: 30,
-    # HUNTER_CHECK(2026-08-17 改):从夜晚末挪到开头(SEER_TURN 之前),作为"猎人确认开枪状态"仪式。
-    # 15s 默认超时,猎人/狼王可点"确认"提前推 phase。_is_action_completed 在确认后返 True。
+    # HUNTER_CHECK:猎人/狼王点"确认"提前推 phase;超时也走
     Phase.HUNTER_CHECK: 15,
     # 12人预女猎白混
     Phase.MIXED_TURN: 25,
@@ -68,41 +67,48 @@ def _is_action_completed(phase: Phase) -> bool:
     """phase 的玩家操作是否已完成(独立判定,不受 3s 限制影响)。
 
     用于在 3s 最小停留期之前就允许"已操作"立即推进。
+
+    2026-08-19 改:移除所有"玩家死了 / 不存在就 ready"的短路 —— 改为走满倒计时再推进。
+    原因:避免玩家从"阶段瞬间跳过"反推出局者身份(信息隔离)。
+    例如猎人已被 vote 出局,HUNTER_CHECK 仍要倒计时 15s 再推,玩家无法从节奏推断谁是猎人。
+    覆盖:MIXED_TURN / MECH_LEARN / GUARD_TURN / WOLF_TURN / WITCH_TURN / SEER_TURN /
+         MIRROR_TURN / DREAMER_TURN / MECH_TURN / MECH_KNIFE_CHECK。
+    各自的"超时补偿"在 _on_phase_timeout() 里:把未填的字段标成"放弃发动",然后 phase 推进。
     """
     if phase == Phase.MIXED_TURN:
-        mb = next((p for p in game.players.values() if p.role == "混血儿"), None)
-        return mb is None or not mb.alive or game.mixed_blood_target is not None
+        # 2026-08-19 改:即使混血儿已死,也要走满倒计时再推进(_on_phase_timeout 会随机选榜样)
+        return game.mixed_blood_target is not None
 
     if phase == Phase.MECH_LEARN:
-        mech = next((p for p in game.players.values() if p.role == "机械狼"), None)
-        return mech is None or not mech.alive or game.mech_learn_target is not None
+        # 2026-08-19 改:即使机械狼已死,也要走满倒计时再推进
+        return game.mech_learn_target is not None
 
     if phase == Phase.GUARD_TURN:
-        guard = next((p for p in game.players.values() if p.role == "守卫"), None)
-        return guard is None or not guard.alive or game.guard_target is not None
+        # 2026-08-19 改:即使守卫已死,也要走满倒计时再推进(没选人即视为"不守")
+        return game.guard_target is not None
 
     if phase == Phase.WOLF_TURN:
-        wolves = [
-            p for p in game.players.values()
-            if p.alive and p.role in {"狼人", "狼王", "机械狼", "诡术师"}
-        ]
+        # 2026-08-18 改:机械狼只在普通狼人全部离场后才参与 WOLF_TURN(可以带刀)
+        # 参考旧 Flask app.py:night_wolf_actors() 的语义
+        # 2026-08-19 改:即使没有狼人存活(全部出局),也要走满倒计时再推进
+        from app.core.rules import night_wolf_actors
+        wolves = night_wolf_actors()
         if not wolves:
-            return True
+            return False  # 没狼存活 → 等倒计时,超时后 _run 强制推进
         return all(p.seat in game.wolf_votes for p in wolves)
 
-    # 女巫:用过解药 / 用过毒 / 两瓶药用完 → 操作完成
+    # 女巫:用过解药 / 用过毒 → 操作完成
+    # 2026-08-20 改:两瓶药用完时不再立即 ready,跟"女巫已死"行为一致(等满 30s)
+    # 原因:避免玩家从"阶段瞬间跳过"反推女巫情况(信息隔离:女巫没药 vs 女巫死了节奏不同)
+    # 想提前推 phase → 必须点"不使用药物"按钮(act('witch', { save: false })),
+    #              走 actions.py 的 _auto_advance 推 SEER_TURN
     if phase == Phase.WITCH_TURN:
-        witch = next((p for p in game.players.values() if p.role == "女巫"), None)
-        if witch is None or not witch.alive:
-            return True
         if game.witch_save or game.witch_poison is not None:
             return True
-        return game.antidote_used and game.poison_used
+        return False  # 之前返 antidote_used and poison_used,2026-08-20 改
 
     if phase == Phase.SEER_TURN:
-        seer = next((p for p in game.players.values() if p.role == "预言家"), None)
-        if seer is None or not seer.alive:
-            return True
+        # 2026-08-19 改:即使预言家已死,也要走满倒计时再推进
         if game.seer_target is None:
             return False
         # 2026-08-17 防御性修复:seer_target 已设但 seer_target_at 丢失(旧代码 race
@@ -118,29 +124,54 @@ def _is_action_completed(phase: Phase) -> bool:
     # 2026-08-17 改:HUNTER_CHECK 阶段从夜晚末挪到开头(SEER_TURN 之前),作为"猎人确认开枪状态"仪式。
     # 玩家(猎人/狼王)点"确认" → game.hunter_confirmed = True → 立即 ready
     # 超时 15s → 也会通过 _on_phase_timeout 强制推 phase
+    # 2026-08-19 改②:即使没有猎人/狼王存活(已 vote 出局/中毒/同守同救 等),也要走满 15s 倒计时再推进
+    # 避免玩家从"HUNTER_CHECK 瞬间跳过"反推谁是猎人/狼王(信息隔离)
     if phase == Phase.HUNTER_CHECK:
-        # 没有猎人/狼王存活 → 跳过
-        shooters = [p for p in game.players.values() if p.alive and p.role in {"猎人", "狼王"}]
-        if not shooters:
-            return True
         return game.hunter_confirmed
 
-    # MECH_TURN:系统自动确认,无玩家操作,直接 ready
-    if phase == Phase.MECH_TURN:
+    # 2026-08-19 改:HUNTER_TURN 阶段(白天猎人/狼王被投票出局后) — 等法官点选目标/不发动
+    # 法官通过 /api/judge/hunter-shoot 提交 target(被带走)/None(不发动) → 推进
+    if phase == Phase.HUNTER_TURN:
+        # 没有 pending_hunter(异常路径)→ 立即 ready
+        if game.pending_hunter is None:
+            return True
+        # 法官已点过(无论选目标还是不发动)→ ready
+        # 实现方式:点选后清掉 pending_hunter 并转 HUNTER_RESULT,所以这里检查 pending_hunter
+        # 仍在 + phase 没换 → 还没点
+        return False
+
+    # 2026-08-19 改:HUNTER_RESULT 阶段(开枪结算后) — 3s 自动推进到 DAY_BREAK
+    if phase == Phase.HUNTER_RESULT:
         return True
 
-    # MECH_KNIFE_CHECK:纯展示阶段(15s 倒计时),无需玩家操作,直接 ready
+    # MECH_TURN:2026-08-18 改 — 必须等玩家点击"使用 / 跳过"才能推进
+    # 之前是 _is_action_completed 直接返 True,玩家根本没机会发动技能
+    # 2026-08-19 改:即使机械狼已死,也要走满倒计时再推进
+    if phase == Phase.MECH_TURN:
+        return game.mech_skill_confirmed
+
+    # 2026-08-19 改:MECH_KNIFE_CHECK 阶段加"确认"按钮,玩家点确认或 15s 超时都推进
+    # 2026-08-19 改:即使机械狼已死,也要走满倒计时再推进
     if phase == Phase.MECH_KNIFE_CHECK:
-        return True
+        return game.mech_knife_check_confirmed
 
     if phase == Phase.MIRROR_TURN:
-        m = next((p for p in game.players.values() if p.role == "魔镜少女"), None)
-        return m is None or not m.alive or game.mirror_target is not None
+        # 2026-08-19 改:即使魔镜少女已死,也要走满倒计时再推进
+        if game.mirror_target is None:
+            return False
+        # 2026-08-18 改:查验后保留 8s 结果展示,跟预言家一致
+        if game.mirror_target_at is None:
+            log.warning(
+                "[automation] MIRROR_TURN phase: mirror_target=%s 但 mirror_target_at=None,视为已看完结果立即推",
+                game.mirror_target,
+            )
+            return True
+        if (time.time() - game.mirror_target_at) >= 8:
+            return True
+        return False
 
     if phase == Phase.DREAMER_TURN:
-        d = next((p for p in game.players.values() if p.role == "摄梦人"), None)
-        if d is None or not d.alive:
-            return True
+        # 2026-08-19 改:即使摄梦人已死,也要走满倒计时再推进
         return game.dream_target is not None
 
     # 其他 phase(白天的 SPEECH/VOTE 等)不参与自动化 → 默认视为未完成,让 _run 不处理
@@ -224,8 +255,10 @@ def _on_phase_timeout(phase: Phase) -> None:
         return
 
     if phase == Phase.WOLF_TURN:
-        # 狼人超时 → 未投的视为弃票;settle 时 wolf_target() 算票数,平票随机,全弃票则从存活随机选
-        wolves = [p for p in game.players.values() if p.alive and p.role in WOLF_ROLES_TIMEOUT]
+        # 2026-08-18 改:机械狼只在普通狼人全部离场后才参与 WOLF_TURN(可以带刀)
+        # 超时也只考虑 night_wolf_actors(),与 _is_action_completed 对齐
+        from app.core.rules import night_wolf_actors
+        wolves = night_wolf_actors()
         submitted = sum(1 for p in wolves if p.seat in game.wolf_votes)
         log.info(
             "[automation] 狼人超时,%d/%d 已投票,未投视为弃票",
@@ -260,13 +293,35 @@ def _on_phase_timeout(phase: Phase) -> None:
         return
 
     if phase == Phase.MECH_LEARN:
-        # 机械狼超时 → 视为不发动(mech_learn_target 默认 None)
-        log.info("[automation] 机械狼超时,视为不学习")
+        # 机械狼超时 → 系统从其他存活玩家中随机选一个学习(跟混血儿/摄梦人超时一致)
+        # 跟旧 Flask app.py:1034 一致(超时仅推 phase,学习不强制) — 但本项目要求
+        # 学习必须有目标,否则后续 MECH_TURN 无法发动技能 → 改成随机选
+        mech = next((p for p in game.players.values() if p.role == "机械狼" and p.alive), None)
+        if mech and game.mech_learn_target is None:
+            cands = [s for s in game.alive_seats() if s != mech.seat]
+            if cands:
+                game.mech_learn_target = secrets.choice(cands)
+                game.mech_learned_role = game.players[game.mech_learn_target].role
+                game.mech_skill_available_day = game.day + 1
+                game.mech_skill_available_night = max(2, game.night_number + 1)
+                log.info(
+                    "[automation] 机械狼超时,系统随机学习 %s号(%s)",
+                    game.mech_learn_target, game.mech_learned_role,
+                )
+        return
+
+    if phase == Phase.MECH_TURN:
+        # 2026-08-18 改:机械狼超时未点击确认 → 视为已确认,推下一阶段
+        if not game.mech_skill_confirmed:
+            log.info("[automation] MECH_TURN 超时未确认,视为已确认")
+            game.mech_skill_confirmed = True
         return
 
     if phase == Phase.MECH_KNIFE_CHECK:
-        # MECH_KNIFE_CHECK 纯展示阶段,超时直接推进
-        log.info("[automation] MECH_KNIFE_CHECK 超时,推进")
+        # MECH_KNIFE_CHECK 纯展示阶段,超时直接推进(2026-08-20 改:不再偷偷置
+        # mech_knife_check_confirmed=True,避免"系统假装玩家已确认"的副作用)
+        # 推 phase 由 _run 主循环的 _next_phase() 负责,这里只 log
+        log.info("[automation] MECH_KNIFE_CHECK 15s 超时,推进(不修改确认标志)")
         return
 
     # 2026-08-17 改:HUNTER_CHECK 阶段从夜晚末挪到开头(SEER_TURN 之前)作为"猎人确认开枪状态"仪式。
@@ -275,6 +330,17 @@ def _on_phase_timeout(phase: Phase) -> None:
         if not game.hunter_confirmed:
             log.info("[automation] HUNTER_CHECK 15s 超时未确认,视为已确认")
             game.hunter_confirmed = True
+        return
+
+    # 2026-08-19 改:HUNTER_TURN 阶段超时(法官忘了点选目标)→ 视为不发动,转 HUNTER_RESULT
+    if phase == Phase.HUNTER_TURN:
+        # 防御性:超时也允许法官跳过(避免卡死)
+        if game.pending_hunter is not None:
+            log.info("[automation] HUNTER_TURN 超时,自动视为不发动技能")
+        return
+
+    # 2026-08-19 改:HUNTER_RESULT 阶段超时 → 转 DAY_BREAK
+    if phase == Phase.HUNTER_RESULT:
         return
 
     # MECH_TURN:系统自动确认状态,没有玩家操作,不会触发超时分支

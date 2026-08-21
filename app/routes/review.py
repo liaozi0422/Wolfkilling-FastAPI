@@ -121,6 +121,15 @@ def _build_review_data() -> dict:
         "is_mixed_blood": is_mixed_blood(),
         "is_mirror": is_mirror(),
         "is_dream_wolf": is_dream_wolf(),
+        # 2026-08-18 改:12人镜影迷踪专属信息(机械狼已学身份 / 技能 / 魔镜查验)
+        # 从法官台移至全局复盘
+        "mech_learned_role": game.mech_learned_role,
+        "mech_skill_used": game.mech_skill_used,
+        "mech_skill_target": game.mech_skill_target,
+        "mech_skill_target_str": _fmt_seat(game.mech_skill_target),
+        "mirror_target": game.mirror_target,
+        "mirror_target_str": _fmt_seat(game.mirror_target),
+        "mirror_result": game.mirror_result,
     }
 
 

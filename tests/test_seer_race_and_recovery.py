@@ -55,7 +55,8 @@ def test_seer_target_without_target_at_immediate_ready() -> None:
 
 
 def test_hunter_check_no_shooter_phase_started_zero_skip() -> None:
-    """2026-08-17 改:无存活猎人/狼王 → HUNTER_CHECK 立即 ready(跳过) — 即便 phase_started=0 也不影响。
+    """2026-08-19 改:无存活猎人/狼王 → HUNTER_CHECK 走满 15s 倒计时再推(避免反推身份)。
+    即便 phase_started=0 也不影响(因 _is_action_completed 直接看 hunter_confirmed,跟 phase_started 无关)。
     """
     asyncio.run(reset_game())
 
@@ -65,20 +66,21 @@ def test_hunter_check_no_shooter_phase_started_zero_skip() -> None:
             from app.core.state import Player
             for seat, role in {1: "狼人", 3: "狼人", 4: "狼人", 5: "平民"}.items():
                 game.players[seat] = Player(seat=seat, role=role, token=f"tok-{seat}", name=f"玩家{seat}")
-            # 注意:没有猎人/狼王 → 跳过 HUNTER_CHECK
+            # 注意:没有猎人/狼王 → 走满 15s 倒计时再推
             game.phase = Phase.HUNTER_CHECK
             game.phase_started = 0  # 异常:未初始化
+            game.hunter_confirmed = False  # 未确认
     asyncio.run(_setup())
 
     async def _check():
         async with game_lock:
             return _is_action_completed(Phase.HUNTER_CHECK)
     ready = asyncio.run(_check())
-    # 新设计:无存活猎人/狼王 → 立即 ready(跳过)
-    assert ready is True, (
-        f"无存活猎人/狼王 → HUNTER_CHECK 应立即 ready,实际: {ready}"
+    # 2026-08-19 改:无存活猎人/狼王 → 不再立即 ready,而是等 15s 倒计时
+    assert ready is False, (
+        f"无存活猎人/狼王 → HUNTER_CHECK 应等 15s 倒计时(返 False),实际: {ready}"
     )
-    print(f"[OK] 新设计:无存活猎人/狼王 → HUNTER_CHECK 立即 ready(跳过)")
+    print(f"[OK] 2026-08-19 改:无存活猎人/狼王 → HUNTER_CHECK 不再立即跳过,等 15s 倒计时")
 
 
 def test_seer_8s_normal_flow_advance() -> None:
@@ -136,7 +138,9 @@ def test_seer_3s_minimum_dwell() -> None:
 
 
 def test_seer_dead_immediate_advance() -> None:
-    """场景:预言家被狼刀(alive=False)→ SEER_TURN 立即推 phase(不等 8s)"""
+    """2026-08-19 改:预言家被狼刀(alive=False)→ SEER_TURN 走满 15s 倒计时再推(避免反推身份)。
+    不再"立即推 phase",而是要等超时(15s)才能推。
+    """
     asyncio.run(reset_game())
 
     async def _setup():
@@ -154,8 +158,9 @@ def test_seer_dead_immediate_advance() -> None:
     asyncio.run(_setup())
 
     ready = _is_action_completed(Phase.SEER_TURN)
-    assert ready is True, f"预言家死了应立即 ready,实际:{ready}"
-    print(f"[OK] 预言家被狼刀:SEER_TURN 立即 ready,不用等 8s")
+    # 2026-08-19 改:不再立即 ready,而是等 15s 倒计时
+    assert ready is False, f"预言家死了应等 15s 倒计时(返 False),实际:{ready}"
+    print(f"[OK] 2026-08-19 改:预言家被狼刀 → SEER_TURN 等 15s 倒计时再推,不再立即跳过")
 
 
 def test_judge_next_seer_turn_to_hunter_check() -> None:

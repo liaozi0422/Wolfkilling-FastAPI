@@ -67,7 +67,10 @@ def public_speech() -> str:
         if game.death_announced and game.pending_hunter is not None:
             return f"{game.pending_hunter}号玩家是否发动技能。"
         # 其他情况(未公布/已公布但无 pending_hunter)走 SPEECH 字典("夜间行动结束。")
-    # 隐藏狼王身份时
+    # 2026-08-19 改:HUNTER_TURN 阶段(白天猎人/狼王被投票出局后)直接播 "{X}号玩家是否发动技能"
+    if phase == "HUNTER_TURN" and game.pending_hunter is not None:
+        return f"{game.pending_hunter}号玩家是否发动技能。"
+    # 隐藏狼王身份时(留个钩子,跟旧项目一致)
     if phase == "HUNTER_TURN" and game.pending_hunter is not None and _hides_shooter_identity():
         return f"{game.pending_hunter}号玩家请发动技能。"
     if phase == "HUNTER_RESULT" and _hides_shooter_identity():
@@ -139,6 +142,12 @@ class Game:
     # 2026-08-17 改:HUNTER_CHECK 阶段(夜晚开头,SEER_TURN 之前):猎人/狼王"确认开枪状态"
     # 玩家主动点确认 → True;超时 15s → 也置 True(视为已确认)
     hunter_confirmed: bool = False
+    # 2026-08-19 改:MECH_KNIFE_CHECK 阶段加"确认"按钮,玩家点确认 → True;超时 15s 也置 True
+    mech_knife_check_confirmed: bool = False
+    # 2026-08-19 改:HUNTER_TURN 阶段(白天猎人/狼王投票出局后)的选目标状态
+    # - hunter_shoot_target:法官点选的开枪目标(被带走的人),None=不发动
+    # - 提交后清掉,转 HUNTER_RESULT
+    hunter_shoot_target: Optional[int] = None
 
     # --- 混血儿(12人预女猎白混专用) ---
     mixed_blood_target: Optional[int] = None  # 榜样座位
@@ -152,10 +161,14 @@ class Game:
     mech_skill_used: bool = False
     mech_guard_target: Optional[int] = None
     mech_last_guard_target: Optional[int] = None
+    # 2026-08-18 改:MECH_TURN 不再“直接跳过”——玩家必须点击“使用 / 跳过”才能推进
+    mech_skill_confirmed: bool = False
     mirror_target: Optional[int] = None
 
     # --- 魔镜少女(12人镜影迷踪专用) ---
-    mirror_result: Optional[str] = None  # 查验结果角色名(用于5秒显示)
+    mirror_result: Optional[str] = None  # 查验结果角色名(用于8秒显示)
+    # 2026-08-18 改:魔镜少女查验后保留 8s 结果展示,跟预言家一致
+    mirror_target_at: Optional[float] = None
 
     # --- 摄梦人(12人狼王摄梦专用) ---
     dream_target: Optional[int] = None
@@ -257,7 +270,9 @@ def build_player_payload(player: Player) -> dict:
     if game.phase.value == "LOBBY":
         public_message = f"{player.seat}号{player.name or '玩家'}已就绪,请等待法官开始游戏。"
     elif game.phase.value == "HUNTER_RESULT":
-        public_message = game.hunter_message
+        # 2026-08-19 改:HUNTER_RESULT 阶段展示 hunter_shoot 端点设的 public_message
+        # (不再用 game.hunter_message 字段,那个字段旧版未维护)
+        public_message = game.public_message
     elif game.phase.value == "WOLF_BOMB_RESULT":
         public_message = game.wolf_bomb_message
     elif game.phase.value == "DAY_BREAK" and not game.death_announced:

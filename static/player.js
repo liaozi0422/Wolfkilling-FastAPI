@@ -152,9 +152,11 @@ function render(s) {
       <p class="muted">胜负与榜样相同；榜样离场后按基础阵营（好人阵营）判定</p>
       ${targets(d)}${d.selected ? `<p class="result">已选择榜样 ${fmtSeat(d.selected)}，本局不可更改</p>` : ''}`;
   } else if (s.action === 'guard') {
+    // 2026-08-20 改:加"不使用技能"按钮 — 点完视为不守,跳到下一阶段
     html += `<h2>🛡️ 守卫请睁眼</h2>
       <p>选择一名玩家守护（不能连续两晚守同一人，可以守自己，也可以不守）</p>
-      ${targets(d)}`;
+      ${targets(d)}
+      <button id="guard-skip" class="secondary">不使用技能</button>`;
   } else if (s.action === 'dreamer') {
     // 12 人狼王摄梦:摄梦人每晚选一名玩家成为梦游者
     // 梦游者不知道自己被选,当晚免疫夜间伤害;摄梦人夜死则梦游者跟随;连梦则梦游者出局
@@ -185,17 +187,24 @@ function render(s) {
       <button id="hunter-confirm">确认</button>`;
   } else if (s.action === 'hunter_check_confirm') {
     // 2026-08-17 改:HUNTER_CHECK 阶段挪到夜晚开头,猎人/狼王点"确认开枪状态"提前推 phase
+    // 2026-08-19 改②:确认页只显示可以/不能开枪,不显示原因和其他信息(信息隔离)
+    const canShoot = d.can_shoot !== false;  // 默认 true(开头 phase 还没结算时)
+    const statusColor = canShoot ? '#62c995' : '#d24b55';
+    const statusText = canShoot ? '✅ 可以开枪' : '❌ 无法开枪';
     html += `<h2>🔫 确认开枪状态</h2>
-      <p class="muted">你确认当前可以开枪(本夜被狼刀/白天被投出后,法官可在"淘汰玩家"页面用你发动技能带走一人)</p>
-      <button id="hunter-check-confirm-btn">确认</button>`;
+      <h1 style="font-size:clamp(38px,10vw,64px);color:${statusColor}">${statusText}</h1>
+      <button id="hunter-check-confirm-btn">${canShoot ? '确认' : '确认(无法开枪)'}</button>`;
   } else if (s.action === 'mech_knife_check') {
-    // 12人镜影迷踪:机械狼确认带刀状态(次夜起,15s 倒计时,纯展示)
+    // 12人镜影迷踪:机械狼确认带刀状态(次夜起,15s 倒计时 + 玩家可点"确认"提前推)
+    // 2026-08-19 改:加"确认"按钮,避免语音播不完就被跳过
     const canKnife = d.can_knife;
     const learned = d.learned_role;
+    const confirmed = d.confirmed;
     html += `<h2>🫡 机械狼请睁眼</h2>
       <p>已学习身份：<b>${learned}</b></p>
       <h1 style="font-size:clamp(38px,10vw,64px);color:${canKnife ? '#62c995' : '#d24b55'}">${canKnife ? '✅ 可以开刀' : '❌ 不可开刀'}</h1>
       <p class="muted">${canKnife ? '普通狼人已全部离场,本夜机械狼可使用破盾刀' : '普通狼人还有存活,机械狼破盾刀暂不可用'}</p>
+      <button id="mech-knife-confirm-btn" class="primary" ${confirmed ? 'disabled' : ''}>${confirmed ? '已确认' : '确认(进入下一阶段)'}</button>
       <p class="muted">无需操作,等待 15s 自动进入下一阶段</p>`;
   } else if (s.action === 'mech_learn') {
     // 12人镜影迷踪:机械狼首夜学习身份
@@ -205,18 +214,33 @@ function render(s) {
       ${targets(d)}${d.selected ? `<p class="result">已选择学习 ${fmtSeat(d.selected)}，本局不可更改</p>` : ''}`;
   } else if (s.action === 'mech_skill') {
     // 12人镜影迷踪:机械狼使用已学技能
-    const roleLabels = { '守卫': '🛡️', '女巫': '🥂', '狼人': '🐺', '魔镜少女': '🪞' };
+    const roleLabels = { '守卫': '🛡️', '女巫': '🥂', '狼人': '🐺', '魔镜少女': '🪞', '猎人': '🔫', '狼王': '🐺👑' };
     const learned = d.learned_role;
     const emoji = roleLabels[learned] || '🎭';
-    if (!d.available) {
+    // 2026-08-19 改:机械狼学到猎人/狼王 → "确认技能状态"页面跟猎人 HUNTER_CHECK 一致
+    // (显示可以/不能开枪 + 原因),而不是"选择号码"用技能
+    if (d.is_shooter_role) {
+      // 2026-08-19 改②:确认页只显示可以/不能开枪,不显示原因(信息隔离,跟真猎人/狼王一致)
+      const canShoot = d.can_shoot !== false;
+      const statusColor = canShoot ? '#62c995' : '#d24b55';
+      const statusText = canShoot ? '✅ 可以开枪' : '❌ 无法开枪';
+      html += `<h2>${emoji} 机械狼请睁眼</h2>
+        <p>已学习身份：<b>${learned}</b></p>
+        <h1 style="font-size:clamp(38px,10vw,64px);color:${statusColor}">${statusText}</h1>
+        <button id="mech-skip" class="secondary">${canShoot ? '确认' : '确认(无法开枪)'}</button>`;
+    } else if (!d.available) {
+      // 2026-08-19 改:技能暂不可用时也加跳过按钮,直接进下一阶段(避免语音播不完就被卡)
       html += `<h2>${emoji} 机械狼请睁眼</h2>
         <p>已学习身份：<b>${learned}</b></p>
         <p class="muted" style="color:var(--gold)">${d.unavailable_reason || '技能尚未可用'}</p>
-        <p class="muted">无需操作，等待法官推进</p>`;
+        <p class="muted">无需操作</p>
+        <button id="mech-skip" class="secondary">跳过</button>`;
     } else if (d.used && learned !== '守卫') {
+      // 2026-08-19 改:技能已用完也加跳过按钮
       html += `<h2>${emoji} 机械狼请睁眼</h2>
         <p>已学习身份：<b>${learned}</b></p>
-        <p class="muted">技能已使用</p>`;
+        <p class="muted">技能已使用</p>
+        <button id="mech-skip" class="secondary">跳过</button>`;
     } else {
       let desc = '';
       if (learned === '守卫') desc = '选择一名玩家守护（不能连续两晚守同一人，可以守自己，也可以不守）';
@@ -228,7 +252,7 @@ function render(s) {
         <p>${desc}</p>
         ${targets(d)}${d.mirror_result ? `<p class="result">查验结果：<b>${d.mirror_result}</b></p>` : ''}
         ${d.selected ? `<p class="result">已选择目标 ${fmtSeat(d.selected)}</p>` : ''}
-        <button id="mech-skip" class="secondary">跳过，不使用技能</button>`;
+        <button id="mech-skip" class="secondary">${learned === '守卫' ? '不守' : '跳过，不使用技能'}</button>`;
     }
   } else if (s.action === 'mirror') {
     // 12人镜影迷踪:魔镜少女查验
@@ -278,6 +302,15 @@ function render(s) {
   if (hs) hs.onclick = () => act('hunter', { target: null });
   const mechSkip = $('#mech-skip');
   if (mechSkip) mechSkip.onclick = () => act('mech_skill', { target: null });
+  // 2026-08-19 改:MECH_KNIFE_CHECK 加"确认"按钮
+  const mkc = $('#mech-knife-confirm-btn');
+  if (mkc) mkc.onclick = () => act('mech_knife_check', { confirm: true });
+  // 2026-08-20 改:守卫"不使用技能"按钮
+  const guardSkip = $('#guard-skip');
+  if (guardSkip) guardSkip.onclick = () => {
+    if (!confirm('确认本夜不使用技能(不守任何人)?')) return;
+    act('guard', { target: null });
+  };
 }
 
 function targets(d) {

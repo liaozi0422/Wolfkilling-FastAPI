@@ -1,6 +1,7 @@
-"""回归测试:覆盖 2026-08-17 的 2 个改动:
+"""回归测试:覆盖 2026-08-17 的 1 个改动 + 2026-08-19 的 hunter phase 改造
 1. review 复盘:狼王摄梦板子把"守卫守护"替换为"梦游者"(数据来自 review_nights.dream_target)
-2. eliminate 退出方式新增 'hunter_shot'(开枪带走):一次提交结算猎人 + target
+2. 2026-08-19 改:猎人/狼王被"淘汰玩家 vote"出局 → 进入 HUNTER_TURN 阶段(语音"X号玩家是否发动技能")
+   → 法官端通过 /api/judge/hunter-shoot 端点选目标/不发动(替代旧的 hunter_shot exit_type)
 """
 # ⚠️ 必须在 import main 之前设 env,否则 app/ws/endpoints.py 的 ADMIN_KEY
 # 会拿到随机默认值,后续测试全部 403
@@ -96,15 +97,20 @@ def test_review_data_mixed_blood_still_uses_guard_label() -> None:
     print(f"[OK] 非狼王摄梦板子:is_dream_wolf=False,模板继续用'守卫守护' label")
 
 
-def test_eliminate_hunter_shot_kills_shooter_and_target() -> None:
-    """eliminate 'hunter_shot' 一次提交同时 kill 猎人/狼王 + 被带走的人。"""
-    import os
+# ==================== 2026-08-19 新增:猎人/狼王 vote 出局 → HUNTER_TURN 阶段 ====================
+
+def test_hunter_vote_then_hunter_turn_then_shoot() -> None:
+    """完整链路:eliminate hunter via vote → HUNTER_TURN → hunter-shoot with target → HUNTER_RESULT → DAY_BREAK
+
+    替代旧的 exit_type="hunter_shot" 路径(2026-08-19 删除)。
+    """
     import importlib
     from fastapi.testclient import TestClient
-    os.environ["WOLFKILLING_ADMIN_KEY"] = "testkey123"
+
     import main as main_mod
     importlib.reload(main_mod)
     client = TestClient(main_mod.app)
+    client.__enter__()  # 启动 lifespan 中的 watcher
 
     asyncio.run(reset_game())
 
@@ -123,82 +129,71 @@ def test_eliminate_hunter_shot_kills_shooter_and_target() -> None:
             game.day = 1
     asyncio.run(_setup())
 
-    # 8 号是猎人,11 号是被带走的
-    resp = client.post(
+    # 1. 法官用 vote 淘汰 8 号猎人 → 应转 HUNTER_TURN
+    r = client.post(
         "/api/judge/eliminate",
-        json={"seat": 8, "exit_type": "hunter_shot", "target": 11},
+        json={"seat": 8, "exit_type": "vote"},
         headers={"X-Admin-Key": "testkey123"},
     )
-    assert resp.status_code == 200, f"开枪带走应 200,实际:{resp.status_code} {resp.text}"
+    assert r.status_code == 200, f"vote 猎人应 200,实际:{r.status_code} {r.text}"
+    body = r.json()
+    assert body["phase"] == "HUNTER_TURN", f"vote 猎人后 phase 应 HUNTER_TURN,实际:{body['phase']}"
+    assert body["needs_hunter_turn"] is True, f"needs_hunter_turn 应是 True"
+    assert body["pending_hunter"] == 8, f"pending_hunter 应是 8,实际:{body['pending_hunter']}"
 
-    # 关键断言:8 号(猎人)和 11 号(被带走)都死了
-    # (白天 kill 直接生效,不走 prepare_manual_day,所以 alive=False + night_deaths 列表)
-    async def _check():
+    async def _check_after_vote():
         async with game_lock:
             return (
-                game.players[8].alive,
-                game.players[11].alive,
-                list(game.night_deaths),
-                game.pending_hunter,
-                game.phase,
+                game.players[8].alive,  # 8 号已死
+                game.pending_hunter,    # 仍是 8
+                game.phase.value,        # HUNTER_TURN
             )
-    hunter_alive, target_alive, night_deaths, pending_hunter, phase = asyncio.run(_check())
-    assert hunter_alive is False, f"8 号猎人应死,实际 alive=True"
-    assert target_alive is False, f"11 号被带走应死,实际 alive=True"
-    assert 8 in night_deaths and 11 in night_deaths, f"8 和 11 都应在 night_deaths,实际:{night_deaths}"
-    # 关键断言:pending_hunter 应是 None(法官全权处理完,不走 HUNTER_TURN)
-    assert pending_hunter is None, f"开枪带走后 pending_hunter 应是 None,实际:{pending_hunter}"
-    # 关键断言:phase 应保持在 DAY_BREAK(不走 HUNTER_TURN)
-    assert phase.value == "DAY_BREAK", f"phase 应保持 DAY_BREAK,实际:{phase.value}"
-    print(f"[OK] 开枪带走:8+11 都死,pending_hunter=None,phase=DAY_BREAK")
+    alive8, pending, phase = asyncio.run(_check_after_vote())
+    assert alive8 is False, f"8 号猎人应已死"
+    assert pending == 8, f"pending_hunter 应仍是 8"
+    assert phase == "HUNTER_TURN", f"phase 应 HUNTER_TURN"
+    print(f"[OK] vote 猎人 → HUNTER_TURN, pending_hunter=8, 8号已死")
 
-
-def test_eliminate_hunter_shot_requires_hunter_role() -> None:
-    """'开枪带走'只能猎人/狼王选,普通玩家/狼人应 409。"""
-    import os
-    import importlib
-    from fastapi.testclient import TestClient
-    os.environ["WOLFKILLING_ADMIN_KEY"] = "testkey123"
-    import main as main_mod
-    importlib.reload(main_mod)
-    client = TestClient(main_mod.app)
-
-    asyncio.run(reset_game())
-
-    async def _setup():
-        async with game_lock:
-            game.board = "12人预女猎白混"
-            from app.core.state import Player
-            layout = {
-                1: "狼人", 2: "狼王", 3: "狼人", 4: "狼人",
-                5: "预言家", 6: "女巫", 7: "猎人", 8: "白神",
-                9: "混血儿", 10: "平民", 11: "平民", 12: "平民",
-            }
-            for seat, role in layout.items():
-                game.players[seat] = Player(seat=seat, role=role, token=f"tok-{seat}", name=f"玩家{seat}")
-            game.phase = Phase.DAY_BREAK
-            game.day = 1
-    asyncio.run(_setup())
-
-    # 5 号是预言家,选"开枪带走"应 409
-    resp = client.post(
-        "/api/judge/eliminate",
-        json={"seat": 5, "exit_type": "hunter_shot", "target": 11},
+    # 2. 法官用 /api/judge/hunter-shoot 选 11 号带走
+    r = client.post(
+        "/api/judge/hunter-shoot",
+        json={"target": 11},
         headers={"X-Admin-Key": "testkey123"},
     )
-    assert resp.status_code == 409, f"预言家开枪带走应 409,实际:{resp.status_code} {resp.text}"
-    print(f"[OK] 预言家选开枪带走被拒:409")
+    assert r.status_code == 200, f"hunter-shoot 应 200,实际:{r.status_code} {r.text}"
+    body = r.json()
+    assert body["phase"] == "HUNTER_RESULT", f"hunter-shoot 后 phase 应 HUNTER_RESULT,实际:{body['phase']}"
+
+    async def _check_after_shoot():
+        async with game_lock:
+            return (
+                game.players[11].alive,   # 11 号被带走
+                game.pending_hunter,      # None
+                game.phase.value,          # HUNTER_RESULT
+            )
+    alive11, pending, phase = asyncio.run(_check_after_shoot())
+    assert alive11 is False, f"11 号应被带走"
+    assert pending is None, f"pending_hunter 应清空"
+    assert phase == "HUNTER_RESULT", f"phase 应 HUNTER_RESULT"
+    print(f"[OK] hunter-shoot 11 → HUNTER_RESULT, 11号被带走, pending_hunter=None")
+
+    # 3. 法官 next → 回 DAY_BREAK
+    r = client.post("/api/judge/next", headers={"X-Admin-Key": "testkey123"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["phase"] == "DAY_BREAK", f"next 后 phase 应 DAY_BREAK,实际:{body['phase']}"
+    print(f"[OK] HUNTER_RESULT → DAY_BREAK")
 
 
-def test_eliminate_hunter_shot_requires_target() -> None:
-    """'开枪带走'必须指定 target(被带走的人),缺 target 应 400。"""
-    import os
+def test_hunter_turn_skip_no_shoot() -> None:
+    """法官在 HUNTER_TURN 阶段选"不发动技能"→ 不杀人,直接 HUNTER_RESULT → DAY_BREAK。"""
     import importlib
     from fastapi.testclient import TestClient
-    os.environ["WOLFKILLING_ADMIN_KEY"] = "testkey123"
+
     import main as main_mod
     importlib.reload(main_mod)
     client = TestClient(main_mod.app)
+    client.__enter__()
 
     asyncio.run(reset_game())
 
@@ -213,29 +208,41 @@ def test_eliminate_hunter_shot_requires_target() -> None:
             }
             for seat, role in layout.items():
                 game.players[seat] = Player(seat=seat, role=role, token=f"tok-{seat}", name=f"玩家{seat}")
-            game.phase = Phase.DAY_BREAK
+            # 2026-08-19 改:必须 HUNTER_TURN 阶段才能调 hunter-shoot
+            game.phase = Phase.HUNTER_TURN
             game.day = 1
+            game.pending_hunter = 8
     asyncio.run(_setup())
 
-    # 8 号猎人,没指定 target
-    resp = client.post(
-        "/api/judge/eliminate",
-        json={"seat": 8, "exit_type": "hunter_shot"},
+    # 直接调 hunter-shoot,target=null 表示不发动
+    r = client.post(
+        "/api/judge/hunter-shoot",
+        json={"target": None},
         headers={"X-Admin-Key": "testkey123"},
     )
-    assert resp.status_code == 400, f"缺 target 应 400,实际:{resp.status_code} {resp.text}"
-    print(f"[OK] 开枪带走缺 target 被拒:400")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["phase"] == "HUNTER_RESULT", f"不发动后应 HUNTER_RESULT,实际:{body['phase']}"
+
+    async def _check():
+        async with game_lock:
+            # 所有玩家都应还活着
+            return all(p.alive for p in game.players.values()), game.pending_hunter
+    all_alive, pending = asyncio.run(_check())
+    assert all_alive, f"不发动技能,没人应死"
+    assert pending is None, f"pending_hunter 应清空"
+    print(f"[OK] 选不发动技能 → HUNTER_RESULT, 没人死")
 
 
-def test_eliminate_hunter_shot_cannot_shoot_self() -> None:
-    """target 不能是 seat 自己。"""
-    import os
+def test_hunter_shoot_cannot_shoot_self() -> None:
+    """hunter-shoot 的 target 不能是 hunter 自己的座位。"""
     import importlib
     from fastapi.testclient import TestClient
-    os.environ["WOLFKILLING_ADMIN_KEY"] = "testkey123"
+
     import main as main_mod
     importlib.reload(main_mod)
     client = TestClient(main_mod.app)
+    client.__enter__()
 
     asyncio.run(reset_game())
 
@@ -250,28 +257,105 @@ def test_eliminate_hunter_shot_cannot_shoot_self() -> None:
             }
             for seat, role in layout.items():
                 game.players[seat] = Player(seat=seat, role=role, token=f"tok-{seat}", name=f"玩家{seat}")
-            game.phase = Phase.DAY_BREAK
+            game.phase = Phase.HUNTER_TURN
             game.day = 1
+            game.pending_hunter = 8
     asyncio.run(_setup())
 
-    resp = client.post(
-        "/api/judge/eliminate",
-        json={"seat": 8, "exit_type": "hunter_shot", "target": 8},  # target = seat 自己
+    # 8 号选带走 8 号自己 → 应 400
+    r = client.post(
+        "/api/judge/hunter-shoot",
+        json={"target": 8},
         headers={"X-Admin-Key": "testkey123"},
     )
-    assert resp.status_code == 400, f"自己带走自己应 400,实际:{resp.status_code}"
+    assert r.status_code == 400, f"自己带走自己应 400,实际:{r.status_code}"
     print(f"[OK] 自己带走自己被拒:400")
 
 
-def test_eliminate_options_returns_hunter_shot() -> None:
-    """eliminate-options 应该返回包含 hunter_shot 的 exit_types 列表。"""
-    import os
+def test_hunter_shoot_requires_alive_target() -> None:
+    """hunter-shoot 的 target 必须是存活玩家。"""
     import importlib
     from fastapi.testclient import TestClient
-    os.environ["WOLFKILLING_ADMIN_KEY"] = "testkey123"
+
     import main as main_mod
     importlib.reload(main_mod)
     client = TestClient(main_mod.app)
+    client.__enter__()
+
+    asyncio.run(reset_game())
+
+    async def _setup():
+        async with game_lock:
+            game.board = "12人狼王摄梦"
+            from app.core.state import Player
+            layout = {
+                1: "狼人", 2: "狼王", 3: "狼人", 4: "狼人",
+                5: "摄梦人", 6: "预言家", 7: "女巫", 8: "猎人",
+                9: "平民", 10: "平民", 11: "平民", 12: "平民",
+            }
+            for seat, role in layout.items():
+                game.players[seat] = Player(seat=seat, role=role, token=f"tok-{seat}", name=f"玩家{seat}")
+            game.phase = Phase.HUNTER_TURN
+            game.day = 1
+            game.pending_hunter = 8
+            game.players[11].alive = False  # 11 号已死
+    asyncio.run(_setup())
+
+    r = client.post(
+        "/api/judge/hunter-shoot",
+        json={"target": 11},
+        headers={"X-Admin-Key": "testkey123"},
+    )
+    assert r.status_code == 400, f"带走已死玩家应 400,实际:{r.status_code}"
+    print(f"[OK] 带走已死玩家被拒:400")
+
+
+def test_hunter_shoot_wrong_phase() -> None:
+    """hunter-shoot 必须在 HUNTER_TURN 阶段。"""
+    import importlib
+    from fastapi.testclient import TestClient
+
+    import main as main_mod
+    importlib.reload(main_mod)
+    client = TestClient(main_mod.app)
+    client.__enter__()
+
+    asyncio.run(reset_game())
+
+    async def _setup():
+        async with game_lock:
+            game.board = "12人狼王摄梦"
+            from app.core.state import Player
+            layout = {
+                1: "狼人", 2: "狼王", 3: "狼人", 4: "狼人",
+                5: "摄梦人", 6: "预言家", 7: "女巫", 8: "猎人",
+                9: "平民", 10: "平民", 11: "平民", 12: "平民",
+            }
+            for seat, role in layout.items():
+                game.players[seat] = Player(seat=seat, role=role, token=f"tok-{seat}", name=f"玩家{seat}")
+            game.phase = Phase.DAY_BREAK  # 不是 HUNTER_TURN
+            game.day = 1
+            game.pending_hunter = 8
+    asyncio.run(_setup())
+
+    r = client.post(
+        "/api/judge/hunter-shoot",
+        json={"target": 11},
+        headers={"X-Admin-Key": "testkey123"},
+    )
+    assert r.status_code == 409, f"非 HUNTER_TURN 阶段应 409,实际:{r.status_code}"
+    print(f"[OK] 非 HUNTER_TURN 阶段被拒:409")
+
+
+def test_eliminate_options_no_hunter_shot() -> None:
+    """2026-08-19 改:eliminate-options 不再返回 hunter_shot(由 HUNTER_TURN 阶段 + /api/judge/hunter-shoot 替代)。"""
+    import importlib
+    from fastapi.testclient import TestClient
+
+    import main as main_mod
+    importlib.reload(main_mod)
+    client = TestClient(main_mod.app)
+    client.__enter__()
 
     asyncio.run(reset_game())
 
@@ -286,23 +370,27 @@ def test_eliminate_options_returns_hunter_shot() -> None:
             game.phase = Phase.DAY_BREAK
     asyncio.run(_setup())
 
-    resp = client.get(
+    r = client.get(
         "/api/judge/eliminate-options",
         headers={"X-Admin-Key": "testkey123"},
     )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert "hunter_shot" in body["exit_types"], f"exit_types 应含 hunter_shot,实际:{body['exit_types']}"
+    assert r.status_code == 200
+    body = r.json()
+    assert "hunter_shot" not in body["exit_types"], (
+        f"exit_types 不应含 hunter_shot(2026-08-19 删),实际:{body['exit_types']}"
+    )
+    assert body["exit_types"] == ["self_explode", "vote"], f"实际:{body['exit_types']}"
     print(f"[OK] eliminate-options 返回 exit_types:{body['exit_types']}")
 
 
 if __name__ == "__main__":
     test_review_data_dream_target_present()
     test_review_data_mixed_blood_still_uses_guard_label()
-    test_eliminate_hunter_shot_kills_shooter_and_target()
-    test_eliminate_hunter_shot_requires_hunter_role()
-    test_eliminate_hunter_shot_requires_target()
-    test_eliminate_hunter_shot_cannot_shoot_self()
-    test_eliminate_options_returns_hunter_shot()
+    test_hunter_vote_then_hunter_turn_then_shoot()
+    test_hunter_turn_skip_no_shoot()
+    test_hunter_shoot_cannot_shoot_self()
+    test_hunter_shoot_requires_alive_target()
+    test_hunter_shoot_wrong_phase()
+    test_eliminate_options_no_hunter_shot()
     print("\n==========")
     print("全部通过")

@@ -68,9 +68,11 @@ PHASE_NAMES: dict[Phase, str] = {
     Phase.WOLF_BOMB_RESULT: "狼人自爆",
     Phase.WOLF_BOMB_SPEECH: "狼人自爆出局发言",
     Phase.HUNTER_TURN: "猎人行动中",
+    # 2026-08-19 改:HUNTER_RESULT 是全民可见的阶段名,去掉"猎人"两字避免透露技能发动者身份
+    # 实际消息由 public_message 承载,内容已经是"X号玩家发动技能"不透露身份
     Phase.SPEECH: "白天发言",
     Phase.VOTE: "公投阶段",
-    Phase.HUNTER_RESULT: "猎人技能结果",
+    Phase.HUNTER_RESULT: "技能结果",
     Phase.VOTE_TOOL: "法官发起投票",
     Phase.VOTE_TOOL_RESULT: "投票票型",
     Phase.VOTE_RESULT: "公投结果",

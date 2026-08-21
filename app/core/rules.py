@@ -104,6 +104,11 @@ def wolf_target() -> Optional[int]:
     - 全弃票(wolf_votes 为空 或 所有 value=None):返 None(不杀人,平安夜)
     - 1 票:选该目标
     - 2+ 票:Counter 算票数,最多者胜,平票则从平票集合里随机选
+
+    2026-08-20 改:平票时用 wolf_votes 的 hash 作为 random 种子,保证同一组投票
+    多次调用 wolf_target() 永远返回同一个目标(信息隔离:女巫看到的"刀口"必须
+    跟实际击杀目标一致)。之前用全局 random.choice,导致女巫 UI 显示和
+    settle_night 实际结算可能拿到不同结果(随机状态被中间的代码改了)。
     """
     # 过滤掉弃票(None)
     real_votes = [v for v in game.wolf_votes.values() if v is not None]
@@ -115,7 +120,10 @@ def wolf_target() -> Optional[int]:
         return next(iter(counts))
     max_count = max(counts.values())
     top_targets = [t for t, c in counts.items() if c == max_count]
-    return random.choice(top_targets)
+    # 2026-08-20 改:用投票数据生成稳定种子,本地 Random 实例,不污染全局状态
+    seed = hash(tuple(sorted(game.wolf_votes.items()))) & 0xFFFFFFFF
+    rng = random.Random(seed)
+    return rng.choice(top_targets)
 
 
 # ---- 预言家 ----
@@ -179,15 +187,34 @@ HUNTER_BLOCKED_CAUSES = {
 
 
 def hunter_can_shoot(seat: int) -> bool:
-    """判断 seat 位置玩家死后是否还能触发猎人技能(12人狼王摄梦板子)。
+    """判断 seat 位置玩家死后是否还能触发猎人技能(所有板子通用)。
 
-    12人预女猎白混:被毒死不能开枪(同 HUNTER_BLOCKED_CAUSES)。
-    12人狼王摄梦:被毒/被摄梦人连带/连梦死亡 都不可开枪(其他狼王摄梦禁枪死因同款)。
+    禁枪死因(跟 HUNTER_BLOCKED_CAUSES + 同守同救 对齐):
+    - poison: 女巫/机械女巫毒死
+    - guard_save_collision: 同守同救(狼刀 + 守卫守护 + 女巫解药)
+    - dream_save_collision: 梦游者被女巫解药救
+    - repeated_dream: 连续两晚被摄梦人选为梦游者
+    - dream_follow: 摄梦人夜晚出局 → 梦游者跟随
+
+    12人预女猎白混:被毒/同守同救不能开枪。
+    12人狼王摄梦:被毒/同守同救/连梦/跟随 不可开枪。
+    12人镜影迷踪:机械狼学到猎人/狼王后,被毒/同守同救 不可开枪(本函数通用)。
     """
-    # 反向推断死因:本函数无法直接拿 cause,借 witch_poison 兜底
+    # 1. 被女巫/机械女巫毒 → 不能开枪
     if game.witch_poison == seat:
         return False
-    # 梦游者/摄梦人死因:从 night_deaths + dream 字段推断
+    # 2. 同守同救: 狼刀 + 守卫守护 + 女巫解药 → 该玩家仍死,但不能开枪
+    # 用 try/except 防止 wolf_votes 异常时崩溃(防御性)
+    try:
+        wt = wolf_target()
+        if wt == seat and game.guard_target == seat and game.witch_save:
+            return False
+        # 3. 12人狼王摄梦 板子特有: 梦游者被女巫解药撞 → 不能开枪(dream_save_collision)
+        if is_dream_wolf_board() and game.dream_target == seat and game.witch_save and wt == seat:
+            return False
+    except Exception:
+        pass
+    # 4. 12人狼王摄梦 板子特有: 梦游者禁枪(连梦/跟随)
     if is_dream_wolf_board():
         dreamer = next((p for p in game.players.values() if p.role == "摄梦人"), None)
         if dreamer and game.dream_target is not None:
@@ -201,6 +228,32 @@ def hunter_can_shoot(seat: int) -> bool:
                 if dreamer.seat in game.night_deaths:
                     return False
     return True
+
+
+def shoot_blocked_reason(seat: int) -> str:
+    """返回猎人不能开枪的原因(用于 UI 显示),空字符串表示可以开枪。
+
+    调用前提:已经判定 hunter_can_shoot(seat) == False,这里只负责找原因。
+    """
+    if game.witch_poison == seat:
+        return "被女巫/机械女巫毒死"
+    try:
+        wt = wolf_target()
+        if wt == seat and game.guard_target == seat and game.witch_save:
+            return "被同守同救"
+        if is_dream_wolf_board() and game.dream_target == seat and game.witch_save and wt == seat:
+            return "被梦游者同救"
+    except Exception:
+        pass
+    if is_dream_wolf_board():
+        dreamer = next((p for p in game.players.values() if p.role == "摄梦人"), None)
+        if dreamer and game.dream_target is not None:
+            if game.dream_target == seat and game.last_dream_target == game.dream_target:
+                return "被摄梦人连梦"
+            if game.dream_target == seat and dreamer.seat != seat and not dreamer.alive:
+                if dreamer.seat in game.night_deaths:
+                    return "被摄梦人跟随"
+    return ""
 
 
 # ---- 杀掉一个玩家(夜晚结算用)----
@@ -348,6 +401,12 @@ def settle_night() -> None:
     if effective_poison is not None and effective_poison in game.players and game.players[effective_poison].alive:
         if is_dream_wolf_board() and game.dream_target == effective_poison:
             pass  # 梦游者被女巫试图毒 → 免疫(规则同上)
+        # 12人镜影迷踪:机械狼学到守卫后,守护目标被女巫毒 → 反弹至女巫(女巫出局)
+        # 跟旧 Flask app.py:705-707 一致
+        elif is_mirror_board() and game.mech_guard_target == effective_poison:
+            living_witch = next((p for p in game.players.values() if p.role == "女巫" and p.alive), None)
+            if living_witch:
+                kill(living_witch.seat, "poison")
         else:
             kill(effective_poison, "poison")
 
@@ -456,15 +515,19 @@ def begin_next_night() -> None:
     game.hunter_shot = None
     game.hunter_deadline = None
     game.hunter_result_next = None
+    game.hunter_shoot_target = None  # 2026-08-19 改:新一夜重置开枪目标
     game.hunter_check_confirmed = False  # 新一夜重置猎人确认标志
     game.hunter_confirmed = False  # 2026-08-17 改:新一夜重置 HUNTER_CHECK 阶段(开头)确认标志
+    game.mech_knife_check_confirmed = False  # 2026-08-19 改:新一夜重置 MECH_KNIFE_CHECK 确认标志
     game._night_settled = False  # 2026-08-17 改:重置 settle_night 幂等标志
     # 12人镜影迷踪:每晚重置镜像/机械狼临时状态
     # mech_learned_role / mech_learn_target / mech_skill_available_day / mech_skill_available_night
     # 和 mech_skill_used 不清(永久跨夜生效)
     game.mirror_target = None
     game.mirror_result = None
+    game.mirror_target_at = None
     game.mech_skill_target = None
+    game.mech_skill_confirmed = False
     game.mech_guard_target = None
     game.mech_last_guard_target = None
     game.phase = Phase.NIGHT_START

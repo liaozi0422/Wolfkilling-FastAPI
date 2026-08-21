@@ -93,9 +93,14 @@ BOARD_META: dict[str, BoardMeta] = {
         display_name="12人狼王摄梦",
         role_pool=DREAM_WOLF_12,
         description="摄梦人每夜选梦游者,连梦/摄梦人死亡触发跟随;狼王死亡可开枪",
-        # 2026-08-17 改:HUNTER_CHECK 提前到 SEER_TURN 之前
-        night_phases=["HUNTER_CHECK", "DREAMER_TURN", "WOLF_TURN", "WITCH_TURN", "SEER_TURN"],
-        features=["摄梦人梦游", "连梦/摄梦人死跟随", "狼王开枪"],
+        # 2026-08-20 改:狼王摄梦夜间顺序修正
+        # 旧:HUNTER_CHECK 在最前(跟预女猎白混/镜影迷踪板子对齐,但狼王摄梦不该这样)
+        # 正确:摄梦人(选梦游者)→ 狼人 → 女巫 → 预言家 → 猎人(确认开枪状态)
+        #   - 狼王禁枪规则跟猎人一样:被毒/同守同救/连梦/跟随/dream_save_collision 都不能开枪
+        #     (hunter_can_shoot() 已统一处理,跟玩家 role 无关,见 rules.py:181-222)
+        #   - HUNTER_CHECK 仍放最后(夜晚结算后才知道能不能开枪,所以确认放最末)
+        night_phases=["DREAMER_TURN", "WOLF_TURN", "WITCH_TURN", "SEER_TURN", "HUNTER_CHECK"],
+        features=["摄梦人梦游", "连梦/摄梦人死跟随", "狼王开枪(跟猎人同禁枪规则)"],
     ),
 }
 

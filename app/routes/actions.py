@@ -113,6 +113,17 @@ async def player_action(
             # 不主动跳 phase,让法官 next 推进
 
         elif phase == Phase.WOLF_TURN and role in {"狼人", "狼王", "机械狼", "诡术师"} and p.alive:
+            # 2026-08-18 改:机械狼只在普通狼人全部离场后才参与 WOLF_TURN
+            # 只有 night_wolf_actors() 返回的座位才能在 WOLF_TURN 投票
+            from app.core.rules import night_wolf_actors
+            actors = {p_.seat for p_ in night_wolf_actors()}
+            if p.seat not in actors:
+                raise HTTPException(
+                    403,
+                    "机械狼与普通狼同时存活时不能参与投票;只有普通狼人全部离场后,机械狼才可以在狼人阶段带刀。"
+                    if p.role == "机械狼"
+                    else "当前阶段不能投票",
+                )
             if target is not None:
                 if target not in game.players or not game.players[target].alive:
                     raise HTTPException(400, "击杀目标无效")
@@ -163,15 +174,17 @@ async def player_action(
 
         elif phase == Phase.HUNTER_CHECK:
             # 2026-08-17 改:HUNTER_CHECK 阶段从夜晚末挪到开头(SEER_TURN 之前),作为"猎人确认开枪状态"仪式。
-            # 猎人/狼王可点"确认" → game.hunter_confirmed = True → automation 推 phase。
-            if role in {"猎人", "狼王"} and p.alive and confirm:
+            # 猎人可点"确认" → game.hunter_confirmed = True → automation 推 phase。
+            # 2026-08-20 改:只接受猎人 confirm,狼王不需要这个仪式(死时由 pending_hunter 自动判定)
+            if role == "猎人" and p.alive and confirm:
                 game.hunter_confirmed = True
 
         # ---- 12人镜影迷踪 ----
         elif phase == Phase.MECH_KNIFE_CHECK and role == "机械狼" and p.alive and is_mirror_board():
-            # MECH_KNIFE_CHECK 是纯展示阶段(15s 倒计时),玩家无需操作
-            # automation 会在 _is_action_completed 直接返 True → 推下一阶段
-            pass
+            # 2026-08-19 改:MECH_KNIFE_CHECK 加"确认"按钮,玩家点确认提前推 phase
+            # (旧行为是纯展示,等 15s 自动推,语音常播不完就被跳过)
+            if confirm:
+                game.mech_knife_check_confirmed = True
 
         elif phase == Phase.MECH_LEARN and role == "机械狼" and p.alive:
             if game.mech_learned_role is not None:
@@ -189,39 +202,52 @@ async def player_action(
 
         elif phase == Phase.MECH_TURN and role == "机械狼" and p.alive and is_mirror_board():
             from app.core.rules import mechanical_skill_available, ordinary_wolves_alive
-            available = mechanical_skill_available()
-            if target is not None and not available:
-                message = "普通狼人全部离场后才能使用破盾刀" if game.mech_learned_role == "狼人" and ordinary_wolves_alive() else "学习技能从第二夜开始才能使用"
-                raise HTTPException(403, message)
-            if game.mech_skill_used and target is not None:
-                raise HTTPException(409, "机械狼学习技能已经使用")
-            game.mech_skill_target = target
-            if game.mech_learned_role == "守卫" and target is None:
-                game.mech_guard_target = None
-                game.mech_last_guard_target = None
-            if game.mech_learned_role == "女巫" and target is not None:
-                game.witch_poison = target
-                game.mech_skill_used = True
-            if game.mech_learned_role == "狼人" and target is not None:
-                game.mech_skill_used = True
-            if game.mech_learned_role == "守卫" and target is not None:
-                if target not in game.players or not game.players[target].alive:
-                    raise HTTPException(400, "守护目标无效")
-                if target == game.mech_last_guard_target:
-                    raise HTTPException(400, "不能连续两晚守同一人")
-                game.mech_guard_target = target
-                game.mech_last_guard_target = target
-            if game.mech_learned_role == "女巫" and target is not None:
-                if target not in game.players or not game.players[target].alive:
-                    raise HTTPException(400, "毒杀目标无效")
-            if game.mech_learned_role == "狼人" and target is not None:
-                if target not in game.players or not game.players[target].alive:
-                    raise HTTPException(400, "破盾刀目标无效")
-            if game.mech_learned_role == "魔镜少女" and target is not None:
-                if target not in game.players or not game.players[target].alive:
-                    raise HTTPException(400, "查验目标无效")
-                from app.core.rules import mirror_result_for
-                game.mirror_result = mirror_result_for(game.players[target])
+            learned = game.mech_learned_role
+            # 2026-08-19 改:机械狼学到猎人/狼王 → "确认技能状态"只点确认(target 忽略),
+            # 跟前端的"可以/不能开枪"显示配合,没有用技能的目标要选
+            if learned in {"猎人", "狼王"}:
+                game.mech_skill_confirmed = True
+            else:
+                available = mechanical_skill_available()
+                if target is not None and not available:
+                    message = "普通狼人全部离场后才能使用破盾刀" if learned == "狼人" and ordinary_wolves_alive() else "学习技能从第二夜开始才能使用"
+                    raise HTTPException(403, message)
+                if game.mech_skill_used and target is not None:
+                    raise HTTPException(409, "机械狼学习技能已经使用")
+                # 2026-08-18 改:任何提交(用技能或跳过)都标记为“已确认”,这样
+                # _is_action_completed(MECH_TURN) 才能推进。target=None 表示玩家主动跳过
+                game.mech_skill_target = target
+                game.mech_skill_confirmed = True
+                if learned == "守卫" and target is None:
+                    game.mech_guard_target = None
+                    game.mech_last_guard_target = None
+                if learned == "女巫" and target is not None:
+                    game.witch_poison = target
+                    game.mech_skill_used = True
+                if learned == "狼人" and target is not None:
+                    game.mech_skill_used = True
+                if learned == "守卫" and target is not None:
+                    if target not in game.players or not game.players[target].alive:
+                        raise HTTPException(400, "守护目标无效")
+                    if target == game.mech_last_guard_target:
+                        raise HTTPException(400, "不能连续两晚守同一人")
+                    game.mech_guard_target = target
+                    game.mech_last_guard_target = target
+                if learned == "女巫" and target is not None:
+                    if target not in game.players or not game.players[target].alive:
+                        raise HTTPException(400, "毒杀目标无效")
+                if learned == "狼人" and target is not None:
+                    if target not in game.players or not game.players[target].alive:
+                        raise HTTPException(400, "破盾刀目标无效")
+                if learned == "魔镜少女" and target is not None:
+                    if target not in game.players or not game.players[target].alive:
+                        raise HTTPException(400, "查验目标无效")
+                    from app.core.rules import mirror_result_for
+                    game.mirror_result = mirror_result_for(game.players[target])
+                    # 2026-08-18 改:机械狼学到魔镜少女 → 也保留 8s 看结果
+                    import time as _t_mech_mirror
+                    game.mirror_target_at = _t_mech_mirror.time()
+                    game.phase_deadline = _t_mech_mirror.time() + 8
 
         elif phase == Phase.MIRROR_TURN and role == "魔镜少女" and p.alive and is_mirror_board():
             if game.mirror_target is not None:
@@ -233,6 +259,11 @@ async def player_action(
             game.mirror_target = target
             from app.core.rules import mirror_result_for
             game.mirror_result = mirror_result_for(game.players[target])
+            # 2026-08-18 改:查验后保留 8s 结果展示,跟预言家一致
+            # mirror_target_at 和 phase_deadline 同时设,避免 race
+            import time as _t_mirror
+            game.mirror_target_at = _t_mirror.time()
+            game.phase_deadline = _t_mirror.time() + 8
 
         # ---- 白天 ----
         elif phase == Phase.VOTE and p.alive and p.can_vote:
@@ -267,10 +298,11 @@ async def player_action(
             raise HTTPException(403, f"当前阶段/角色不能行动 (phase={phase}, role={role})")
 
     # 主动推 phase 到下一阶段(只对"单人决定"的 phase 生效,避免群投票被打断)
-    #   ✅ 单人决定:混血儿 / 女巫(1 个女巫决定用药,不会被打断)
-    #   ❌ 群投票:狼(等所有狼投完)/ 守卫(单独但有"不守"分支)/ 预言家(看结果要 5s)/ 魔镜/ 摄梦人
+    #   ✅ 单人决定:混血儿 / 女巫(1 个女巫决定用药,不会被打断) / 守卫(2026-08-20 改:
+    #      点"不使用技能"按钮 → 视为不守 → 立即推下一阶段,跟女巫"不使用药物"对称)
+    #   ❌ 群投票:狼(等所有狼投完)/ 预言家(看结果要 5s)/ 魔镜/ 摄梦人
     #   → 这些 phase 仍然由 automation 在所有玩家都操作完成 / 超时后推进
-    _auto_advance = phase in {Phase.MIXED_TURN, Phase.WITCH_TURN, Phase.MECH_KNIFE_CHECK}
+    _auto_advance = phase in {Phase.MIXED_TURN, Phase.WITCH_TURN, Phase.MECH_KNIFE_CHECK, Phase.GUARD_TURN}
     if _auto_advance:
         from app.core.automation import night_phase_order, DEFAULT_PHASE_TIMEOUTS
         order = night_phase_order()

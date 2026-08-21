@@ -47,6 +47,12 @@ def _action_panel(player) -> tuple[bool, Optional[str], dict]:
         }
 
     if phase == Phase.WOLF_TURN and role in {"狼人", "狼王", "机械狼", "诡术师"} and p.alive:
+        # 2026-08-18 改:机械狼只在普通狼人全部离场后才参与 WOLF_TURN
+        # (参 night_wolf_actors),跟旧 Flask 行为一致
+        from app.core.rules import night_wolf_actors
+        actors = {p_.seat for p_ in night_wolf_actors()}
+        if p.seat not in actors:
+            return False, None, {}
         return True, "wolf", {
             "targets": alive_targets(),
             "selected": game.wolf_votes.get(p.seat),
@@ -80,11 +86,19 @@ def _action_panel(player) -> tuple[bool, Optional[str], dict]:
         }
 
     # 2026-08-17 改:HUNTER_CHECK 阶段从夜晚末挪到开头(SEER_TURN 之前),作为"猎人确认开枪状态"仪式。
-    # 猎人/狼王可点"确认"提前推 phase(15s 超时也自动推)。已确认的 inactive,未确认的 active。
+    # 猎人可点"确认"提前推 phase(15s 超时也自动推)。已确认的 inactive,未确认的 active。
+    # 2026-08-19 改:增加 can_shoot + shoot_blocked_reason,让 UI 能显示"被同守同救/被毒,无法开枪" 等具体原因
+    # (镜子板 HUNTER_CHECK 在夜晚末,此时当晚狼刀/守卫/女巫决策都已知,可以精确判定)
+    # 2026-08-20 改:只给猎人看,狼王不需要"确认开枪状态"这个仪式
+    # 狼王死时由 kill() 里 pending_hunter 决定能不能开(规则同猎人,见 hunter_can_shoot)
     if phase == Phase.HUNTER_CHECK:
-        if role in {"猎人", "狼王"} and p.alive and not game.hunter_confirmed:
+        if role == "猎人" and p.alive and not game.hunter_confirmed:
+            from app.core.rules import hunter_can_shoot, shoot_blocked_reason
+            can_shoot = hunter_can_shoot(p.seat)
             return True, "hunter_check_confirm", {
                 "confirmed": game.hunter_confirmed,
+                "can_shoot": can_shoot,
+                "shoot_blocked_reason": "" if can_shoot else shoot_blocked_reason(p.seat),
             }
         return False, None, {}
 
@@ -102,19 +116,31 @@ def _action_panel(player) -> tuple[bool, Optional[str], dict]:
             "selected": game.mech_learn_target,
         }
 
-    # 12人镜影迷踪:机械狼确认带刀状态(次夜起,纯展示,15s 自动推进)
+    # 12人镜影迷踪:机械狼确认带刀状态(次夜起,15s 倒计时 + 玩家可点"确认"提前推)
     if phase == Phase.MECH_KNIFE_CHECK and role == "机械狼" and p.alive and is_mirror_board():
         from app.core.rules import ordinary_wolves_alive
         can_knife = not ordinary_wolves_alive() and game.mech_learned_role == "狼人"
         return True, "mech_knife_check", {
             "can_knife": can_knife,
             "learned_role": game.mech_learned_role,
+            "confirmed": game.mech_knife_check_confirmed,
         }
 
     # 12人镜影迷踪:机械狼使用已学技能(第二夜起)
     if phase == Phase.MECH_TURN and role == "机械狼" and p.alive and is_mirror_board():
         from app.core.rules import ordinary_wolves_alive
         learned = game.mech_learned_role
+        # 2026-08-19 改:机械狼学到猎人/狼王 → "确认技能状态"页面跟猎人 HUNTER_CHECK 一致
+        # (显示可以/不能开枪 + 原因),而不是"选择号码"用技能
+        if learned in {"猎人", "狼王"}:
+            from app.core.rules import hunter_can_shoot, shoot_blocked_reason
+            can_shoot = hunter_can_shoot(p.seat)
+            return True, "mech_skill", {
+                "learned_role": learned,
+                "is_shooter_role": True,
+                "can_shoot": can_shoot,
+                "shoot_blocked_reason": "" if can_shoot else shoot_blocked_reason(p.seat),
+            }
         available = mechanical_skill_available()
         reusable_guard = learned == "守卫"
         base_targets = alive_seats() if reusable_guard else alive_seats(p.seat)

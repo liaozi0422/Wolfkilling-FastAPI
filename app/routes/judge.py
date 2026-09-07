@@ -12,8 +12,7 @@ from typing import Optional
 from pathlib import Path
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse
-from fastapi.templating import Jinja2Templates
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from app.boards.configs import BOARDS, total_players
 from app.core.state import (
@@ -28,7 +27,9 @@ from app.ws.manager import ws_manager
 
 router = APIRouter()
 _BASE_DIR = Path(__file__).resolve().parent.parent.parent
-templates = Jinja2Templates(directory=str(_BASE_DIR / "templates"))
+# 2026-08-21 改:不用 Jinja2Templates(jinja2 → markupsafe → 装不上)
+# 改用 FileResponse 直接返回静态 HTML(judge.html 没有 jinja 模板变量)
+_TPL_DIR = _BASE_DIR / "templates"
 
 
 def admin_ok(x_admin_key: Optional[str], key: Optional[str]) -> bool:
@@ -41,10 +42,10 @@ async def judge_page(
     key: Optional[str] = Query(default=None),
     x_admin_key: Optional[str] = Header(default=None),
 ):
-    """法官首页(渲染 templates/judge.html)。"""
+    """法官首页(直接返回 templates/judge.html 静态文件)。"""
     if not admin_ok(x_admin_key, key):
         raise HTTPException(403, "forbidden")
-    return templates.TemplateResponse(request, "judge.html")
+    return FileResponse(_TPL_DIR / "judge.html", media_type="text/html; charset=utf-8")
 
 
 @router.get("/api/judge")

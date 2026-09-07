@@ -1,0 +1,17 @@
+# tunnel.local.ps1.example
+# Copy this file to tunnel.local.ps1 and fill in the 4 values.
+# tunnel.local.ps1 is gitignored (*.local.ps1) - safe to keep secrets there.
+#
+# Where to find each value (natfrp.com panel):
+#   Token      : Top-right avatar -> 访问密钥 (Access Key)
+#   TunnelId   : 隧道列表 -> your tunnel ID (a number)
+#   PublicHost : Tunnel detail "连接方式", e.g. "sleepy-kitty-1.natfrp.cloud:12345"
+#                -> PublicHost is the part BEFORE the colon
+#   RemotePort : the part AFTER the colon in the same string
+
+@{
+    Token      = ""    # 访问密钥
+    TunnelId   = 0     # 隧道 ID
+    PublicHost = ""    # 节点域名,如 sleepy-kitty-1.natfrp.cloud
+    RemotePort = 0     # 隧道远程端口,如 12345
+}

@@ -22,8 +22,7 @@ import qrcode
 from pathlib import Path
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
-from fastapi.templating import Jinja2Templates
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from app.boards.configs import BOARDS
 from app.core.state import (
@@ -37,7 +36,8 @@ from app.ws.manager import ws_manager
 router = APIRouter()
 # 绝对路径:不依赖 working dir,从任何位置启动都能找到 templates
 _BASE_DIR = Path(__file__).resolve().parent.parent.parent
-templates = Jinja2Templates(directory=str(_BASE_DIR / "templates"))
+# 2026-08-21 改:不用 Jinja2Templates(player.html 也没有 jinja 变量)
+_TPL_DIR = _BASE_DIR / "templates"
 
 NAME_PATTERN = re.compile(r"^[\u4e00-\u9fa5A-Za-z]{1,5}$")
 
@@ -78,8 +78,8 @@ def get_player_from_request(
 
 @router.get("/", response_class=HTMLResponse)
 async def player_page(request: Request):
-    """玩家首页(渲染 templates/player.html)。"""
-    return templates.TemplateResponse(request, "player.html")
+    """玩家首页(直接返回 templates/player.html 静态文件)。"""
+    return FileResponse(_TPL_DIR / "player.html", media_type="text/html; charset=utf-8")
 
 
 @router.get("/qr.png")

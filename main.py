@@ -14,40 +14,51 @@
 """
 from __future__ import annotations
 
+# ---- pydantic v1 + Python 3.14 兼容补丁 ----
+# Python 3.14 改了 ClassVar 在 __annotations__ 里的暴露方式,
+# 导致 pydantic v1 的 ModelMetaclass.__new__ 把 ClassVar 也当成普通字段去 infer,
+# 然后 _set_default_and_type() 报 "unable to infer type" 错误。
+# 修复方式:在 pydantic 加载前,把 _is_classvar 补丁成永远识别 ClassVar。
+import sys as _sys
+if _sys.version_info >= (3, 14):
+    try:
+        import typing as _typing
+        import pydantic.fields as _pf
+
+        def _patched_is_classvar(tp):
+            origin = _typing.get_origin(tp)
+            if origin is _typing.ClassVar:
+                return True
+            # Python 3.14 里 ClassVar 可能不再包装在 Optional/Union 里,
+            # 但万一嵌套了也处理一下
+            if origin is not None:
+                args = _typing.get_args(tp)
+                return any(_patched_is_classvar(a) for a in args)
+            return str(tp).startswith("typing.ClassVar")
+
+        # 替换 pydantic v1 内部的 _is_classvar
+        if hasattr(_pf, '_is_classvar'):
+            _pf._is_classvar = _patched_is_classvar
+        # 同时 patch 主模块(有些版本在 main.py 里引用)
+        import pydantic.main as _pm
+        if hasattr(_pm, '_is_classvar'):
+            _pm._is_classvar = _patched_is_classvar
+    except ImportError:
+        pass
+# ---- 补丁结束 ----
+
 import asyncio
 import gzip
 import logging
 import os
 import socket
-import warnings
 from contextlib import asynccontextmanager
 from typing import Awaitable, Callable
 
 from pathlib import Path
 
-# 屏蔽 FastAPI 关于 ORJSONResponse 的弃用警告:
-# 我们用 default_response_class=FastORJSONResponse 是因为要 OPT_NON_STR_KEYS,
-# FastAPI 默认 JSON 序列化(走 Pydantic)不支持非 str key。
-# 弃用是真的,但目前没有等价替代,先静默掉,升级到 FastAPI 移除它时再迁。
-def _suppress_orjson_warning() -> None:
-    try:
-        from fastapi.exceptions import FastAPIDeprecationWarning
-        # simplefilter 走默认的"按消息文本匹配"路径,比 filterwarnings 兜底更狠
-        warnings.simplefilter("ignore", FastAPIDeprecationWarning)
-    except ImportError:
-        pass
-    # 兜底:有些触发路径下 category 不是 FastAPIDeprecationWarning 而只是 DeprecationWarning,
-    # 用 message 正则再补一刀
-    warnings.filterwarnings(
-        "ignore",
-        message=r".*ORJSONResponse is deprecated.*",
-    )
-
-_suppress_orjson_warning()
-
-import orjson
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import ORJSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
@@ -67,16 +78,9 @@ from app.ws.manager import ws_manager
 log = logging.getLogger(__name__)
 
 
-# ---- ORJSONResponse 工具 ----
-
-
-class FastORJSONResponse(ORJSONResponse):
-    """和 Flask 版 jsonify_fast 行为一致:支持非 str key + 显式 UTF-8 编码声明。"""
-
-    media_type = "application/json; charset=utf-8"
-
-    def render(self, content) -> bytes:
-        return orjson.dumps(content, option=orjson.OPT_NON_STR_KEYS)
+# ---- JSONResponse 工具 ----
+# 用 FastAPI 内置 JSONResponse,不用 ORJSONResponse。
+# 原因:12 人游戏响应数据小,内置 json 性能足够,少一个第三方依赖(避免 C 扩展/Rust 编译依赖)。
 
 
 # ---- gzip 中间件 ----
@@ -237,7 +241,7 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="Wolfkilling-FastAPI",
         version="0.1.0",
-        default_response_class=FastORJSONResponse,
+        default_response_class=JSONResponse,
         lifespan=lifespan,
         # 内网工具不暴露 API 文档(技术开发思路 §6)
         docs_url=None,
@@ -274,7 +278,7 @@ def create_app() -> FastAPI:
     async def all_exception_handler(request: Request, exc: Exception):
         import traceback
         tb = traceback.format_exc()
-        return ORJSONResponse(
+        return JSONResponse(
             status_code=500,
             content={
                 "error": str(exc),

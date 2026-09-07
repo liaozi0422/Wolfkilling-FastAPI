@@ -47,15 +47,24 @@ desktop.ini
 .env
 .env.local
 *.local
+*.local.ps1
 secrets.*
 *.key
 *.pem
+# 樱花Frp 隧道配置(含访问密钥)
+tunnel.local.ps1
 
 # ========== 项目特定 ==========
 # 板子规则 txt，从原 Wolfkilling 项目同步；本仓库不存
 boards_data/
 # 一次性复制脚本
 copy_boards.py
+# frpc 二进制(14MB,从 https://nya.globalslb.net/natfrp/client/frpc/ 下载)
+tools/
+# 运行日志 / 临时输出
+temp/
+# 项目打包归档
+wolfkilling.zip
 
 # ========== 临时脚本 / 备份目录 ==========
 # 一次性插入/迁移脚本
@@ -65,3 +74,13 @@ __insert.py
 # 一次性 SQL / 数据迁移文件
 *.sql
 !schema.sql
+
+# ========== Node / Capacitor / Android 残留(已停用) ==========
+# 早期 Capacitor 8 + Android 工程已迁移,这些文件不再提交
+node_modules/
+package.json
+package-lock.json
+capacitor.config.json
+sync_judge.py
+android/
+judge_web/

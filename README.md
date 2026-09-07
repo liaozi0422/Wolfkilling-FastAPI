@@ -3,7 +3,7 @@
 纯本地局域网的狼人杀辅助工具,法官用电脑开浏览器主持,玩家用手机扫码加入。替代真人法官,负责流程控制、身份校验、行动结算;法官电脑屏幕零信息权限,看不到任何玩家行动。
 
 > 这是基于 `D:\Wolfkilling\` 老 Flask 版(稳定生产)的 FastAPI 重写版。
-> 详细开发总纲见 [`技术开发思路.md`](./技术开发思路.md),需求原文见 [`需求.txt`](./需求.txt)。
+> 支持局域网直连和公网联机(樱花 Frp 内网穿透,见 §5)。
 
 ---
 
@@ -282,6 +282,29 @@ python -m venv .venv
 - `WOLFKILLING_PORT` —— 监听端口(默认 8000)
 - `WOLFKILLING_PUBLIC_HOST` —— 二维码内嵌的 IP(默认自动探测局域网 IP)
 
+### 5.1 公网联机(樱花 Frp 内网穿透)
+
+玩家不在同一局域网时,用樱花 Frp(natfrp.com)隧道把本机端口暴露到公网:
+
+```powershell
+.\start_tunneled.ps1
+```
+
+一键完成:清理残留 frpc → 端口占用检查 → 后台启动 frpc 隧道 → 启动游戏。玩家二维码和 Judge URL 自动指向公网地址,手机直接扫码进。
+
+**端口对齐规则**:游戏监听端口 = 隧道远程端口(`RemotePort`),这样 `public_base_url()` 与实际公网地址一致,不要改。
+
+**首次使用**:
+1. 下载 frpc 放到 `tools\frpc.exe`:https://nya.globalslb.net/natfrp/client/frpc/
+2. 复制 `tunnel.local.ps1.example` 为 `tunnel.local.ps1`,在 natfrp.com 面板找到 4 个值填入:
+   - `Token` —— 右上角头像 → 访问密钥
+   - `TunnelId` —— 隧道列表 → 隧道 ID(数字)
+   - `PublicHost` —— 隧道详情「连接方式」`xxx.natfrp.cloud:12345` 中冒号前的域名
+   - `RemotePort` —— 同一串里冒号后的端口
+3. 隧道类型选 TCP,本地端口填 `RemotePort` 同值(与游戏监听端口对齐)
+
+`tunnel.local.ps1` 含访问密钥,已被 gitignore(`*.local.ps1`),不会提交。frpc 日志在 `temp\frpc.out.log` / `temp\frpc.err.log`。
+
 ---
 
 ## 6. 目录结构
@@ -332,5 +355,3 @@ D:\Wolfkilling-FastAPI\
 当前已有的回归测试:
 - `tests/test_seer_enter_night_bug.py` —— 验证 enter-night 后预言家能正常选目标(2026-08-16 bug 复盘,§4.8)
 - `tests/test_announce_death_hides_bug.py` —— 验证公布死讯前死者端不显示"你已离场"(2026-08-16 bug 复盘,§4.9)
-#   W o l f k i l l i n g - F a s t A P I  
- 

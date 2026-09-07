@@ -1,0 +1,101 @@
+﻿/* judge-tablet.css — iQOO Pad 2 (10.4 寸, 3200×2136 横屏) 平板适配 */
+/* 只在横屏 + 宽屏(>=1024px)生效,不影响桌面浏览器和手机 */
+
+@media (min-width: 1024px) and (orientation: landscape) {
+  body.judge { font-size: 18px; }
+
+  /* 主区更宽,留出更多空间 */
+  body.judge main { max-width: 1600px; padding: 32px 40px; }
+
+  /* 顶部 header:字号大,横条 */
+  .judge-header { font-size: 22px; padding: 18px 24px; }
+  .judge-header .brand { font-size: 16px; }
+  .judge-header #ws-status { font-size: 24px; }
+
+  /* 倒计时:从 16px 升到 36px */
+  .countdown {
+    font-size: 36px;
+    padding: 8px 18px;
+    letter-spacing: 0.1em;
+  }
+
+  /* 卡片 padding 翻倍 */
+  .card { padding: 36px 44px; border-radius: 24px; }
+  body.judge h1 { font-size: 44px; }
+
+  /* 操作按钮行:flex wrap,大按钮,触摸目标 ≥64px */
+  .actions-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    margin: 20px 0;
+  }
+  .actions-row button {
+    flex: 1 1 auto;
+    min-width: 200px;
+    min-height: 64px;
+    font-size: 20px;
+    padding: 18px 28px;
+    border-radius: 14px;
+  }
+  .actions-row button.primary { font-size: 22px; }
+  .actions-row button.danger { font-size: 20px; }
+
+  /* 信息区(法官台核心):字号普遍大 */
+  .info { font-size: 22px; line-height: 1.7; }
+  .info p { margin: 12px 0; }
+  .info b, .info span { font-size: 24px; }
+
+  /* 弹窗:从全屏 overlay 改成右侧 drawer */
+  #setupModal {
+    left: auto;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    width: 50vw;
+    max-width: 720px;
+    background: rgba(6, 8, 11, 0.97);
+    padding: 32px;
+    overflow: auto;
+    box-shadow: -20px 0 60px #000a;
+  }
+  #setupModal .card {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 0;
+  }
+
+  /* 弹窗内投票/淘汰 targets:3 列改 2 列,每格更大 */
+  #setupContent .targets {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 16px;
+    margin: 24px 0;
+  }
+  #setupContent .targets button {
+    min-height: 110px;
+    font-size: 22px;
+  }
+  #setupContent .targets button .seat-no { font-size: 30px; }
+  #setupContent .targets button .seat-name { font-size: 16px; }
+
+  /* 选板子的 select、姓名 input 大 */
+  body.judge select,
+  body.judge input[type="text"],
+  body.judge input[type="number"] {
+    font-size: 22px;
+    padding: 16px 20px;
+    border-radius: 14px;
+  }
+
+  /* 玩家准备数大字号(让法官一眼看到) */
+  #ready-count, #ready-count2 { font-size: 36px; color: var(--gold); }
+
+  /* 投票结果列表大 */
+  .vote-line { font-size: 20px; padding: 12px 6px; }
+  .vote-line .target { font-size: 24px; padding: 4px 14px; }
+
+  /* 加入 URL 区域:留出二维码大位置 */
+  #join-url { font-size: 18px; margin-top: 20px; }
+  #join-url a { font-size: 18px; word-break: break-all; }
+}
